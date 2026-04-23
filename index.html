@@ -1,0 +1,2025 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>微波介电特性、吸收特性及网格划分分析</title>
+    
+    <!-- 引入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- 引入 Babel 编译器用于在浏览器中运行 JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- 配置 Import Map 确保所有模块共享同一个 React 实例 -->
+    <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.2.0",
+        "react/": "https://esm.sh/react@18.2.0/",
+        "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+        "react-dom": "https://esm.sh/react-dom@18.2.0",
+        "lucide-react": "https://esm.sh/lucide-react@0.344.0?external=react",
+        "recharts": "https://esm.sh/recharts@2.12.2?external=react,react-dom"
+      }
+    }
+    </script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <!-- 应用程序核心逻辑 -->
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { 
+          Upload, Settings2, FileText, BarChart2, Box, Layers, Play, 
+          ChevronRight, ChevronDown, FolderOpen, Database, Activity,
+          Maximize, MinusSquare, XSquare, ChevronsDown, Zap, TrendingDown, Grid,
+          HardDrive, FileSpreadsheet, Save, CheckCircle2, XCircle, AlertTriangle
+        } from 'lucide-react';
+        import { 
+            LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, 
+            ResponsiveContainer, ReferenceLine 
+        } from 'recharts';
+
+        // --- 安全数值转换，防止 NaN 或 Infinity 导致图表崩溃 ---
+        function sanitize(val) {
+          if (val === null || val === undefined) return null;
+          const parsed = parseFloat(val);
+          return Number.isFinite(parsed) ? parsed : null;
+        }
+
+        // --- 美化数学公式渲染组件 ---
+        const MathEq = ({ children }) => (
+          <div className="flex items-center justify-center bg-white py-5 mb-4 border border-gray-200 rounded-sm overflow-x-auto overflow-y-hidden min-w-max px-6 w-full">
+            <div className="flex items-center font-serif text-[18px] text-black whitespace-nowrap">
+              {children}
+            </div>
+          </div>
+        );
+
+        const Frac = ({ num, den }) => (
+          <div className="inline-flex flex-col items-center justify-center mx-1 align-middle" style={{ marginTop: '-0.1em' }}>
+            <span className="border-b-[1.5px] border-black px-1.5 pb-[2px] leading-none text-center min-w-[1em] block w-full">{num}</span>
+            <span className="pt-[3px] px-1.5 leading-none text-center min-w-[1em] block">{den}</span>
+          </div>
+        );
+
+        const Sqrt = ({ children }) => (
+          <div className="inline-flex items-stretch align-middle" style={{ margin: '0 0.1em' }}>
+            <svg preserveAspectRatio="none" viewBox="0 0 20 50" className="w-[11px] text-black stroke-current" fill="none" strokeWidth="2.5" style={{ transform: 'translateY(1px)' }}>
+              <path d="M1 28 L6 28 L9 48 L18 2" strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>
+            <div className="border-t-[1.5px] border-black px-1 flex items-center mt-[1px]">{children}</div>
+          </div>
+        );
+
+        const Paren = ({ children }) => (
+          <div className="inline-flex items-stretch align-middle mx-[0.1em]">
+            <svg preserveAspectRatio="none" viewBox="0 0 10 50" className="w-[7px] text-black stroke-current" fill="none" strokeWidth="2.5">
+              <path d="M8 2 Q 1 25 8 48" strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>
+            <div className="px-[2px] flex items-center">{children}</div>
+            <svg preserveAspectRatio="none" viewBox="0 0 10 50" className="w-[7px] text-black stroke-current" fill="none" strokeWidth="2.5">
+              <path d="M2 2 Q 9 25 2 48" strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>
+          </div>
+        );
+
+        const Abs = ({ children }) => (
+          <div className="inline-flex items-stretch align-middle mx-[0.1em]">
+            <div className="w-[1.5px] bg-black my-1 ml-1 mr-0.5"></div>
+            <div className="px-[2px] flex items-center">{children}</div>
+            <div className="w-[1.5px] bg-black my-1 ml-0.5 mr-1"></div>
+          </div>
+        );
+
+        const Sub = ({ children }) => <sub className="text-[0.7em] relative top-[0.2em]">{children}</sub>;
+        const Sup = ({ children }) => <sup className="text-[0.7em] relative -top-[0.3em]">{children}</sup>;
+        // ----------------------------
+
+        // --- 回归拟合数学算法 ---
+        function calculateR2(data, xKey, yKey, predictFn) {
+            let n = 0;
+            let sY = 0;
+            let validData = [];
+            for (let i = 0; i < data.length; i++) {
+                let x = parseFloat(data[i][xKey]);
+                let y = parseFloat(data[i][yKey]);
+                if (!isNaN(x) && !isNaN(y)) {
+                    sY += y;
+                    n++;
+                    validData.push({x, y});
+                }
+            }
+            if (n === 0) return 0;
+            let yMean = sY / n;
+            let ssTot = 0, ssRes = 0;
+            for (let i = 0; i < validData.length; i++) {
+                let {x, y} = validData[i];
+                let yPred = predictFn(x);
+                if (isNaN(yPred) || yPred === null) continue;
+                ssTot += (y - yMean) ** 2;
+                ssRes += (y - yPred) ** 2;
+            }
+            if (ssTot === 0) return 1;
+            let r2 = 1 - (ssRes / ssTot);
+            return Math.max(0, r2);
+        }
+
+        function formatLinearEq(k, b) {
+            const fmt = (n) => (Math.abs(n) < 0.001 || Math.abs(n) >= 10000) ? n.toExponential(4) : parseFloat(n.toFixed(4)).toString();
+            let terms = [];
+            if (Math.abs(k) > 1e-10) terms.push(`${fmt(k)}x`);
+            if (Math.abs(b) > 1e-10 || terms.length === 0) {
+                let sign = b >= 0 ? (terms.length > 0 ? '+' : '') : '-';
+                let val = fmt(Math.abs(b));
+                terms.push(`${terms.length > 0 ? sign + ' ' : (b < 0 ? '-' : '')}${val}`);
+            }
+            return `y = ${terms.join(' ')}`;
+        }
+
+        function formatEq(a, b, c) {
+            const fmt = (n) => (Math.abs(n) < 0.001 || Math.abs(n) >= 10000) ? n.toExponential(4) : parseFloat(n.toFixed(4)).toString();
+            let terms = [];
+            if (Math.abs(a) > 1e-10) terms.push(`${fmt(a)}x²`);
+            if (Math.abs(b) > 1e-10) {
+                let sign = b >= 0 ? (terms.length > 0 ? '+' : '') : '-';
+                let val = fmt(Math.abs(b));
+                terms.push(`${terms.length > 0 ? sign + ' ' : (b < 0 ? '-' : '')}${val}x`);
+            }
+            if (Math.abs(c) > 1e-10 || terms.length === 0) {
+                let sign = c >= 0 ? (terms.length > 0 ? '+' : '') : '-';
+                let val = fmt(Math.abs(c));
+                terms.push(`${terms.length > 0 ? sign + ' ' : (c < 0 ? '-' : '')}${val}`);
+            }
+            return `y = ${terms.join(' ')}`;
+        }
+
+        function linearFit(data, xKey, yKey) {
+            let n = 0; let sX = 0, sY = 0, sXY = 0, sX2 = 0;
+            for (let i = 0; i < data.length; i++) {
+                let x = parseFloat(data[i][xKey]); let y = parseFloat(data[i][yKey]);
+                if (isNaN(x) || isNaN(y)) continue;
+                sX += x; sY += y; sXY += x * y; sX2 += x * x; n++;
+            }
+            if (n < 2) return null;
+            let det = n * sX2 - sX * sX;
+            if (Math.abs(det) < 1e-12) return null;
+
+            let slope = (n * sXY - sX * sY) / det;
+            let intercept = (sY - slope * sX) / n;
+            
+            const predict = (x) => slope * x + intercept;
+            const r2 = calculateR2(data, xKey, yKey, predict);
+            return { text: `[线性] ${formatLinearEq(slope, intercept)} (R²=${r2.toFixed(4)})`, predict, r2 };
+        }
+
+        function quadraticFit(data, xKey, yKey) {
+            let n = 0; let sX = 0, sX2 = 0, sX3 = 0, sX4 = 0, sY = 0, sXY = 0, sX2Y = 0;
+            for (let i = 0; i < data.length; i++) {
+                let x = parseFloat(data[i][xKey]); let y = parseFloat(data[i][yKey]);
+                if (isNaN(x) || isNaN(y)) continue;
+                sX += x; sX2 += x * x; sX3 += Math.pow(x, 3); sX4 += Math.pow(x, 4);
+                sY += y; sXY += x * y; sX2Y += x * x * y; n++;
+            }
+            if (n < 3) return linearFit(data, xKey, yKey);
+            let det = n * (sX2 * sX4 - sX3 * sX3) - sX * (sX * sX4 - sX2 * sX3) + sX2 * (sX * sX3 - sX2 * sX2);
+            if (Math.abs(det) < 1e-12) return linearFit(data, xKey, yKey);
+            
+            let c = (sY * (sX2 * sX4 - sX3 * sX3) - sX * (sXY * sX4 - sX2Y * sX3) + sX2 * (sXY * sX3 - sX2Y * sX2)) / det;
+            let b = (n * (sXY * sX4 - sX2Y * sX3) - sY * (sX * sX4 - sX2 * sX3) + sX2 * (sX * sX2Y - sX2 * sXY)) / det;
+            let a = (n * (sX2 * sX2Y - sX3 * sXY) - sX * (sX * sX2Y - sX2 * sXY) + sY * (sX * sX3 - sX2 * sX2)) / det;
+
+            const predict = (x) => a * x * x + b * x + c;
+            const r2 = calculateR2(data, xKey, yKey, predict);
+            return { text: `[二次] ${formatEq(a, b, c)} (R²=${r2.toFixed(4)})`, predict, r2 };
+        }
+
+        function exponentialFit(data, xKey, yKey) {
+            let n = 0; let sX = 0, sY = 0, sXY = 0, sX2 = 0;
+            for (let i = 0; i < data.length; i++) {
+                let x = parseFloat(data[i][xKey]); let y = parseFloat(data[i][yKey]);
+                if (isNaN(x) || isNaN(y) || y <= 0) continue; 
+                let lnY = Math.log(y);
+                sX += x; sY += lnY; sXY += x * lnY; sX2 += x * x; n++;
+            }
+            if (n < 2) return null;
+            let det = n * sX2 - sX * sX;
+            if (Math.abs(det) < 1e-12) return null;
+
+            let b = (n * sXY - sX * sY) / det; 
+            let lnA = (sY - b * sX) / n; 
+            let a = Math.exp(lnA);
+
+            const predict = (x) => a * Math.exp(b * x);
+            const r2 = calculateR2(data, xKey, yKey, predict);
+            const fmt = (v) => (Math.abs(v) < 0.001 || Math.abs(v) >= 10000) ? v.toExponential(4) : parseFloat(v.toFixed(4));
+            return { text: `[指数] y = ${fmt(a)}e^(${fmt(b)}x) (R²=${r2.toFixed(4)})`, predict, r2 };
+        }
+
+        function logarithmicFit(data, xKey, yKey) {
+            let n = 0; let sX = 0, sY = 0, sXY = 0, sX2 = 0;
+            for (let i = 0; i < data.length; i++) {
+                let x = parseFloat(data[i][xKey]); let y = parseFloat(data[i][yKey]);
+                if (isNaN(x) || isNaN(y) || x <= 0) continue;
+                let lnX = Math.log(x);
+                sX += lnX; sY += y; sXY += lnX * y; sX2 += lnX * lnX; n++;
+            }
+            if (n < 2) return null;
+            let det = n * sX2 - sX * sX;
+            if (Math.abs(det) < 1e-12) return null;
+
+            let a = (n * sXY - sX * sY) / det;
+            let b = (sY - a * sX) / n;
+
+            const predict = (x) => x > 0 ? a * Math.log(x) + b : null;
+            const r2 = calculateR2(data, xKey, yKey, predict);
+            const fmt = (v) => (Math.abs(v) < 0.001 || Math.abs(v) >= 10000) ? v.toExponential(4) : parseFloat(v.toFixed(4));
+            return { text: `[对数] y = ${fmt(a)}ln(x) ${b >= 0 ? '+' : '-'} ${Math.abs(fmt(b))} (R²=${r2.toFixed(4)})`, predict, r2 };
+        }
+
+        function powerFit(data, xKey, yKey) {
+            let n = 0; let sX = 0, sY = 0, sXY = 0, sX2 = 0;
+            for (let i = 0; i < data.length; i++) {
+                let x = parseFloat(data[i][xKey]); let y = parseFloat(data[i][yKey]);
+                if (isNaN(x) || isNaN(y) || x <= 0 || y <= 0) continue;
+                let lnX = Math.log(x); let lnY = Math.log(y);
+                sX += lnX; sY += lnY; sXY += lnX * lnY; sX2 += lnX * lnX; n++;
+            }
+            if (n < 2) return null;
+            let det = n * sX2 - sX * sX;
+            if (Math.abs(det) < 1e-12) return null;
+
+            let b = (n * sXY - sX * sY) / det;
+            let lnA = (sY - b * sX) / n;
+            let a = Math.exp(lnA);
+
+            const predict = (x) => x > 0 ? a * Math.pow(x, b) : null;
+            const r2 = calculateR2(data, xKey, yKey, predict);
+            const fmt = (v) => (Math.abs(v) < 0.001 || Math.abs(v) >= 10000) ? v.toExponential(4) : parseFloat(v.toFixed(4));
+            return { text: `[幂函数] y = ${fmt(a)}x^(${fmt(b)}) (R²=${r2.toFixed(4)})`, predict, r2 };
+        }
+
+        function performFit(data, xKey, yKey, fitType) {
+            const fits = [];
+            const lin = linearFit(data, xKey, yKey); if(lin) fits.push(lin);
+            const quad = quadraticFit(data, xKey, yKey); if(quad) fits.push(quad);
+            const exp = exponentialFit(data, xKey, yKey); if(exp) fits.push(exp);
+            const log = logarithmicFit(data, xKey, yKey); if(log) fits.push(log);
+            const pow = powerFit(data, xKey, yKey); if(pow) fits.push(pow);
+
+            if (fits.length === 0) return { text: "无法拟合(数据不满足条件)", predict: null };
+
+            if (fitType === 'auto') {
+                return fits.reduce((prev, curr) => (curr.r2 > prev.r2 ? curr : prev), fits[0]);
+            }
+            
+            switch(fitType) {
+                case 'linear': return lin || {text: "无法进行线性拟合", predict: null};
+                case 'quadratic': return quad || {text: "无法进行二次多项式拟合", predict: null};
+                case 'exponential': return exp || {text: "无法进行指数拟合(要求Y值大于0)", predict: null};
+                case 'logarithmic': return log || {text: "无法进行对数拟合(要求X值大于0)", predict: null};
+                case 'power': return pow || {text: "无法进行幂函数拟合(要求X、Y值均大于0)", predict: null};
+                default: return fits[0];
+            }
+        }
+        // ----------------------------
+
+        // 常量定义
+        const C = 299792458; // 光速 (m/s)
+
+        // 复数运算辅助函数
+        function complexSqrt(re, im) {
+          const r = Math.sqrt(re * re + im * im);
+          const u = Math.sqrt((r + re) / 2);
+          const v = (im < 0 ? -1 : 1) * Math.sqrt((r - re) / 2) || 0;
+          return { re: u, im: v };
+        }
+
+        function complexExp(re, im) {
+          const ea = Math.exp(re);
+          return { re: ea * Math.cos(im), im: ea * Math.sin(im) };
+        }
+
+        // 核心RL厚度扫掠算法
+        function calculateRLSweep(f_val, e1, e2, unit, d_max_val = 10, d_unit = 'cm') {
+          let f = f_val;
+          if (unit === 'GHz') f *= 1e9;
+          else if (unit === 'MHz') f *= 1e6;
+
+          const k0 = (2 * Math.PI * f) / C;
+          const Z0 = 376.7303; // 自由空间波阻抗
+
+          // S = sqrt(eps_r)
+          const S = complexSqrt(e1, -e2);
+          const S_mag2 = S.re * S.re + S.im * S.im;
+          const invS = { re: S.re / S_mag2, im: -S.im / S_mag2 };
+
+          // A = Z0 / sqrt(eps_r)
+          const A = { re: Z0 * invS.re, im: Z0 * invS.im };
+
+          let minRL = Infinity;
+          let optD_val = 0;
+          let optZinMag = 0;
+          const sweepData = [];
+
+          const steps = 200;
+          const step_val = parseFloat(d_max_val) / steps;
+
+          for (let i = 1; i <= steps; i++) {
+            const d_val_current = i * step_val;
+            
+            // 换算为 cm 进行物理计算
+            let d_cm = d_val_current;
+            if (d_unit === 'mm') d_cm /= 10;
+            else if (d_unit === 'm') d_cm *= 100;
+            
+            const d_m = d_cm / 100;
+
+            // z = j * k0 * d * S = k0 * d * (-S.im + j * S.re)
+            const k0d = k0 * d_m;
+            const z_re = -k0d * S.im;
+            const z_im = k0d * S.re;
+
+            // T = tanh(z)
+            const exp2z = complexExp(2 * z_re, 2 * z_im);
+            const num = { re: exp2z.re - 1, im: exp2z.im };
+            const den = { re: exp2z.re + 1, im: exp2z.im };
+            const denMag2 = den.re * den.re + den.im * den.im;
+            const T = {
+              re: (num.re * den.re + num.im * den.im) / denMag2,
+              im: (num.im * den.re - num.re * den.im) / denMag2
+            };
+
+            // Zin = A * T
+            const Zin = {
+              re: A.re * T.re - A.im * T.im,
+              im: A.re * T.im + A.im * T.re
+            };
+
+            // Gamma = (Zin - Z0) / (Zin + Z0)
+            const G_num = { re: Zin.re - Z0, im: Zin.im };
+            const G_den = { re: Zin.re + Z0, im: Zin.im };
+            const G_denMag2 = G_den.re * G_den.re + G_den.im * G_den.im;
+            
+            const Gamma = {
+              re: (G_num.re * G_den.re + G_num.im * G_den.im) / G_denMag2,
+              im: (G_num.im * G_den.re - G_num.re * G_den.im) / G_denMag2
+            };
+
+            const GammaMag = Math.sqrt(Gamma.re * Gamma.re + Gamma.im * Gamma.im);
+            let RL = 20 * Math.log10(Math.max(GammaMag, 1e-10));
+
+            sweepData.push({
+              thickness: parseFloat(d_val_current.toFixed(2)),
+              RL: parseFloat(RL.toFixed(2))
+            });
+
+            if (RL < minRL) {
+              minRL = RL;
+              optD_val = d_val_current;
+              optZinMag = Math.sqrt(Zin.re * Zin.re + Zin.im * Zin.im);
+            }
+          }
+
+          return {
+            sweepData,
+            minRL: minRL.toFixed(2),
+            optD: optD_val.toFixed(2),
+            optZinMag: optZinMag.toFixed(2)
+          };
+        }
+
+        function App() {
+          // 状态：输入参数
+          const [freq, setFreq] = useState("2450"); 
+          const [eps1, setEps1] = useState("50");  
+          const [eps2, setEps2] = useState("15");  
+          const [tanDStr, setTanDStr] = useState("0.3"); 
+          const [freqUnit, setFreqUnit] = useState('MHz'); 
+          
+          // 厚度相关及其单位状态
+          const [thickness, setThickness] = useState("10"); 
+          const [thicknessUnit, setThicknessUnit] = useState("cm"); 
+          const [rlMaxThickness, setRlMaxThickness] = useState("10"); 
+          const [rlMaxThicknessUnit, setRlMaxThicknessUnit] = useState("cm"); 
+          
+          const [lossInputMode, setLossInputMode] = useState('eps2');
+
+          const [eps1_m1, setEps1_m1] = useState("1"); 
+          const [eps2_m1, setEps2_m1] = useState("0"); 
+          const [mat1Name, setMat1Name] = useState('空气'); 
+          const [mat2Name, setMat2Name] = useState('物料'); 
+          
+          // 状态：计算按钮
+          const [isDepthCalculated, setIsDepthCalculated] = useState(false); 
+          const [isCondCalculated, setIsCondCalculated] = useState(false); 
+          const [isWaveCalculated, setIsWaveCalculated] = useState(false); 
+          const [isAbsCalculated, setIsAbsCalculated] = useState(false); 
+          const [isFemCalculated, setIsFemCalculated] = useState(false); 
+          const [isFdtdCalculated, setIsFdtdCalculated] = useState(false); 
+          const [isTransCalculated, setIsTransCalculated] = useState(false); 
+          const [isReflectCalculated, setIsReflectCalculated] = useState(false); 
+          
+          // 状态：Excel 粘贴与数据映射 (动态列)
+          const [pastedMatrix, setPastedMatrix] = useState([]);
+          const [colMapX, setColMapX] = useState(0);     
+          const [colMapEps1, setColMapEps1] = useState(1); 
+          const [colMapEps2, setColMapEps2] = useState(2); 
+          const [colMapResult, setColMapResult] = useState(3);
+          const [colMapResult2, setColMapResult2] = useState(-1);
+          const [colMapEps1_m1, setColMapEps1_m1] = useState(-1); 
+          const [colMapEps2_m1, setColMapEps2_m1] = useState(-1); 
+          const [colMapX2, setColMapX2] = useState(-1);
+          const [xType, setXType] = useState('temp'); 
+          
+          // UI状态
+          const [treeOpen, setTreeOpen] = useState({ material: true, mesh: true, transparency: true });
+          const [activeView, setActiveView] = useState('calc_depth'); 
+          const [activeTab, setActiveTab] = useState('main'); 
+          
+          // 数据与图表状态
+          const [tempSweepData, setTempSweepData] = useState([]);
+          const [isTempPlotCalculated, setIsTempPlotCalculated] = useState(false);
+          const [selectedPlots, setSelectedPlots] = useState({ eps1: true, eps2: true, result: true, result2: true }); // 支持双结果
+          const [chartLayout, setChartLayout] = useState('grid'); // 默认四视图
+          const [fitType, setFitType] = useState('auto'); // 新增：拟合类型选择状态
+          const [regressionResults, setRegressionResults] = useState({}); // 保存回归方程结果
+          
+          const [rlSweepData, setRlSweepData] = useState([]);
+          const [rlResults, setRlResults] = useState({ minRL: 0, optD: 0, optZinMag: 0 });
+
+          // 状态定义：结果
+          const [results, setResults] = useState({
+            dp_cm: 0, tanDelta: 0, alpha_power: 0, lambda_m: 0, lambda_m_approx: 0,
+            fem_nyquist: 0, fem_mesh: 0, fdtd_mesh_10: 0, fdtd_mesh_20: 0,
+            tAir: 0, tWater: 0, tPlastic: 0, sigma: 0, n_mat1: 0, n_mat2: 0, 
+            reflectance: 0, R_eval_pct: 0, T_eval_pct: 0, dp_d_ratio: 0
+          });
+
+          // 动态列配置函数
+          const getColumnConfig = (view) => {
+            if (view === 'calc_reflectance') return { count: 7, cols: [0, 1, 2, 3, 4, 5, 6] };
+            if (['mesh_wavelength', 'mesh_fem', 'mesh_fdtd'].includes(view)) return { count: 5, cols: [0, 1, 2, 3, 4] };
+            return { count: 4, cols: [0, 1, 2, 3] };
+          };
+
+          const resetColMapsForView = (viewName) => {
+            if (viewName === 'calc_reflectance') {
+              setColMapX(0); setColMapEps1_m1(1); setColMapEps2_m1(2); setColMapX2(3); setColMapEps1(4); setColMapEps2(5); setColMapResult(6); setColMapResult2(-1);
+            } else if (['mesh_wavelength', 'mesh_fem', 'mesh_fdtd'].includes(viewName)) {
+              setColMapX(0); setColMapEps1(1); setColMapEps2(2); setColMapResult(3); setColMapResult2(4);
+              setColMapEps1_m1(-1); setColMapEps2_m1(-1); setColMapX2(-1);
+            } else {
+              setColMapX(0); setColMapEps1(1); setColMapEps2(2); setColMapResult(3); setColMapResult2(-1);
+              setColMapEps1_m1(-1); setColMapEps2_m1(-1); setColMapX2(-1);
+            }
+            setXType('temp');
+          };
+
+          const toggleTree = (key) => setTreeOpen(prev => ({ ...prev, [key]: !prev[key] }));
+
+          const handleNodeClick = (viewName) => {
+            setActiveView(viewName);
+            setActiveTab('main'); 
+            setSelectedPlots({ eps1: true, eps2: true, result: true, result2: true });
+            
+            // 切换页面时重置数据矩阵、图表曲线及回归方程
+            setPastedMatrix([]);
+            resetColMapsForView(viewName);
+            setIsTempPlotCalculated(false);
+            setTempSweepData([]);
+            setRegressionResults({});
+          };
+
+          const togglePlotSelection = (key) => {
+            setSelectedPlots(prev => ({ ...prev, [key]: !prev[key] }));
+          };
+
+          const resetCalculations = () => {
+            setIsDepthCalculated(false); setIsCondCalculated(false); setIsWaveCalculated(false);
+            setIsAbsCalculated(false); setIsFemCalculated(false); setIsFdtdCalculated(false);
+            setIsTransCalculated(false); setIsReflectCalculated(false);
+          };
+
+          const updateEps1 = (val) => {
+            setEps1(val); setLossInputMode('eps2');
+            const e1 = parseFloat(val), e2 = parseFloat(eps2);
+            if (!isNaN(e1) && e1 !== 0 && !isNaN(e2)) setTanDStr(Number((e2 / e1).toFixed(6)).toString());
+            else if (val === "" || e1 === 0) setTanDStr("");
+            resetCalculations();
+          };
+
+          const updateEps2 = (val) => {
+            setEps2(val); setLossInputMode('eps2');
+            const e2 = parseFloat(val), e1 = parseFloat(eps1);
+            if (!isNaN(e1) && e1 !== 0 && !isNaN(e2)) setTanDStr(Number((e2 / e1).toFixed(6)).toString());
+            else if (val === "") setTanDStr("");
+            resetCalculations();
+          };
+
+          const updateTanD = (val) => {
+            setTanDStr(val); setLossInputMode('tand');
+            const t = parseFloat(val), e1 = parseFloat(eps1);
+            if (!isNaN(e1) && !isNaN(t)) setEps2(Number((e1 * t).toFixed(6)).toString());
+            else if (val === "") setEps2("");
+            resetCalculations();
+          };
+
+          const computePhysics = (f_val, e1, e2, unit = 'MHz', e1_m1_val = "1", e2_m1_val = "0", d_val = "10", d_unit = "cm") => {
+            const f_num = parseFloat(f_val);
+            const e1_num = parseFloat(e1);
+            const e2_num = parseFloat(e2);
+            const e1_m1_num = parseFloat(e1_m1_val);
+            const d_num = parseFloat(d_val);
+
+            if (isNaN(f_num) || isNaN(e1_num) || isNaN(e2_num) || e1_num <= 0 || f_num <= 0) return null;
+
+            let f = f_num;
+            if (unit === 'GHz') f *= 1e9;
+            else if (unit === 'MHz') f *= 1e6;
+
+            const w = 2 * Math.PI * f;
+            const tanD = e2_num / e1_num;
+            
+            const eps0 = 8.8541878128e-12; 
+            const sigma = w * eps0 * e2_num;
+            
+            const alpha_field = (w / C) * Math.sqrt((e1_num / 2) * (Math.sqrt(1 + tanD * tanD) - 1));
+            const alpha_power = 2 * alpha_field; 
+            
+            const dp_m = 1 / (2 * alpha_field);
+            const dp_cm = dp_m * 100;
+            
+            const beta = (w / C) * Math.sqrt((e1_num / 2) * (Math.sqrt(1 + tanD * tanD) + 1));
+            const lambda_m = (2 * Math.PI / beta) * 1000; 
+            const lambda_m_approx = (C / (f * Math.sqrt(e1_num))) * 1000;
+
+            const n_mat1 = Math.sqrt(e1_m1_num > 0 ? e1_m1_num : 1);
+            const n_mat2 = Math.sqrt(e1_num);
+            const reflectance = Math.pow((n_mat2 - n_mat1) / (n_mat2 + n_mat1), 2);
+
+            const R_eval = Math.pow((Math.sqrt(e1_num) - 1) / (Math.sqrt(e1_num) + 1), 2);
+            let T_eval = 0, dp_d_ratio = 0;
+            
+            // 将输入的厚度换算为cm进行评估计算
+            let d_num_cm = d_num;
+            if (d_unit === 'mm') d_num_cm /= 10;
+            else if (d_unit === 'm') d_num_cm *= 100;
+
+            if (!isNaN(d_num_cm) && d_num_cm > 0) {
+              T_eval = Math.pow(1 - R_eval, 2) * Math.exp(-d_num_cm / dp_cm);
+              dp_d_ratio = dp_cm / d_num_cm;
+            }
+
+            return {
+              dp_cm: dp_cm.toFixed(3), tanDelta: tanD.toFixed(4), alpha_power: alpha_power.toFixed(2),
+              lambda_m: lambda_m.toFixed(2), lambda_m_approx: lambda_m_approx.toFixed(2),
+              fem_nyquist: (lambda_m / 2).toFixed(2), fem_mesh: (lambda_m / 10).toFixed(2),
+              fdtd_mesh_10: (lambda_m / 10).toFixed(2), fdtd_mesh_20: (lambda_m / 20).toFixed(2),
+              sigma: sigma.toFixed(4), n_mat1: n_mat1.toFixed(4), n_mat2: n_mat2.toFixed(4),
+              reflectance: reflectance.toFixed(4), R_eval_pct: (R_eval * 100).toFixed(2),
+              T_eval_pct: (T_eval * 100).toFixed(2), dp_d_ratio: dp_d_ratio.toFixed(1)
+            };
+          };
+
+          // 单点计算
+          useEffect(() => {
+            const res = computePhysics(freq, eps1, eps2, freqUnit, eps1_m1, eps2_m1, thickness, thicknessUnit);
+            if (res) setResults(res);
+          }, [freq, eps1, eps2, freqUnit, eps1_m1, eps2_m1, thickness, thicknessUnit]);
+
+          // 吸波性能 RL 扫掠计算
+          useEffect(() => {
+            if (isAbsCalculated && activeView === 'calc_absorption') {
+              const fNum = parseFloat(freq);
+              const e1Num = parseFloat(eps1);
+              const e2Num = parseFloat(eps2);
+              const dMaxNum = parseFloat(rlMaxThickness) || 10;
+              
+              if (!isNaN(fNum) && !isNaN(e1Num) && !isNaN(e2Num)) {
+                const res = calculateRLSweep(fNum, e1Num, e2Num, freqUnit, dMaxNum, rlMaxThicknessUnit);
+                setRlSweepData(res.sweepData);
+                setRlResults({ minRL: res.minRL, optD: res.optD, optZinMag: res.optZinMag });
+              }
+            }
+          }, [isAbsCalculated, activeView, freq, eps1, eps2, freqUnit, rlMaxThickness, rlMaxThicknessUnit]);
+
+          // ==========================================
+          // Excel 数据粘贴板及表格编辑逻辑 (动态列)
+          // ==========================================
+          const handlePasteData = (e, startRow = 0, startCol = 0) => {
+            const clipboardData = e.clipboardData || window.clipboardData;
+            const text = clipboardData.getData('Text');
+            if (!text) return;
+
+            if (text.includes('\n') || text.includes('\t')) {
+              e.preventDefault(); 
+              e.stopPropagation(); // 阻止事件冒泡，防止触发父容器的默认粘贴
+              const lines = text.split('\n').filter(l => l.trim() !== '');
+              if (lines.length === 0) return;
+              
+              const pasteData = lines.map(line => line.split(/\t|,/).map(cell => cell.trim()));
+              const { count: numCols } = getColumnConfig(activeView);
+              
+              let newMatrix = [...pastedMatrix];
+              // 如果当前矩阵为空，先初始化为空矩阵
+              if (newMatrix.length === 0) {
+                newMatrix = Array(20).fill(null).map(() => Array(numCols).fill(''));
+              }
+
+              // 确保目标行数足够容纳粘贴的数据
+              const requiredRows = Math.max(newMatrix.length, startRow + pasteData.length);
+              while (newMatrix.length < requiredRows) {
+                newMatrix.push(Array(numCols).fill(''));
+              }
+
+              // 将粘贴的数据合并到现有矩阵中
+              for (let r = 0; r < pasteData.length; r++) {
+                let targetRow = startRow + r;
+                newMatrix[targetRow] = [...newMatrix[targetRow]]; // 浅拷贝当前行以便修改
+                for (let c = 0; c < pasteData[r].length; c++) {
+                  let targetCol = startCol + c;
+                  if (targetCol < numCols) { // 确保不超过当前页面的最大列数
+                    newMatrix[targetRow][targetCol] = pasteData[r][c];
+                  }
+                }
+              }
+
+              setPastedMatrix(newMatrix);
+            }
+          };
+
+          const handleCellEdit = (rIdx, cIdx, val) => {
+            const { count: numCols } = getColumnConfig(activeView);
+            let newMatrix = [...pastedMatrix];
+            if (newMatrix.length === 0) {
+              newMatrix = Array(20).fill(null).map(() => Array(numCols).fill(''));
+            }
+            if (!newMatrix[rIdx]) {
+              newMatrix[rIdx] = Array(numCols).fill('');
+            } else {
+              newMatrix[rIdx] = [...newMatrix[rIdx]];
+            }
+            newMatrix[rIdx][cIdx] = val;
+            setPastedMatrix(newMatrix);
+          };
+
+          const handleColMapChange = (colIdx, targetRole) => {
+            // 1. 先清除当前列原有的映射关系
+            if (colMapX === colIdx) setColMapX(-1);
+            if (colMapEps1 === colIdx) setColMapEps1(-1);
+            if (colMapEps2 === colIdx) setColMapEps2(-1);
+            if (colMapEps1_m1 === colIdx) setColMapEps1_m1(-1);
+            if (colMapEps2_m1 === colIdx) setColMapEps2_m1(-1);
+            if (colMapResult === colIdx) setColMapResult(-1);
+            if (colMapResult2 === colIdx) setColMapResult2(-1);
+            if (colMapX2 === colIdx) setColMapX2(-1);
+
+            // 2. 赋予新角色
+            if (targetRole === 'x_temp') {
+              setColMapX(colIdx);
+              setXType('temp');
+            } else if (targetRole === 'x_freq') {
+              setColMapX(colIdx);
+              setXType('freq');
+            } else if (targetRole === 'x_temp_2') {
+              setColMapX2(colIdx);
+            } else if (targetRole === 'e1') {
+              setColMapEps1(colIdx);
+            } else if (targetRole === 'e2') {
+              setColMapEps2(colIdx);
+            } else if (targetRole === 'e1_m1') {
+              setColMapEps1_m1(colIdx);
+            } else if (targetRole === 'e2_m1') {
+              setColMapEps2_m1(colIdx);
+            } else if (targetRole === 'result') {
+              setColMapResult(colIdx);
+            } else if (targetRole === 'result2') {
+              setColMapResult2(colIdx);
+            }
+          };
+
+          const handleCalculateData = () => {
+            if (pastedMatrix.length === 0) {
+                alert("请先在左侧表格区域输入或粘贴数据！");
+                return;
+            }
+
+            if (colMapX === -1) {
+                alert("请至少指定一列作为 X轴 数据！");
+                return;
+            }
+
+            const { count: numCols } = getColumnConfig(activeView);
+            const plotData = [];
+            const newMatrix = pastedMatrix.map(row => [...row]); 
+            const outCol = colMapResult !== -1 ? colMapResult : (numCols - 1);
+            const outCol2 = colMapResult2 !== -1 ? colMapResult2 : (numCols - 1); 
+
+            newMatrix.forEach(row => {
+                while (row.length <= Math.max(outCol, outCol2)) row.push("");
+            });
+
+            newMatrix.forEach((row, i) => {
+                if (i === 0 && isNaN(parseFloat(row[colMapX]))) { 
+                    if (activeView === 'calc_depth') newMatrix[i][outCol] = 'Dp (cm)';
+                    else if (activeView === 'calc_conductivity') newMatrix[i][outCol] = 'σ (S/m)';
+                    else if (activeView === 'calc_absorption') newMatrix[i][outCol] = 'α (1/m)';
+                    else if (activeView === 'eval_transmittance') newMatrix[i][outCol] = 'T (%)';
+                    else if (activeView === 'calc_reflectance') newMatrix[i][outCol] = 'R (-)';
+                    else if (activeView === 'mesh_wavelength') { newMatrix[i][outCol] = 'λm (mm)'; if(colMapResult2 !== -1) newMatrix[i][outCol2] = 'λm 近似 (mm)'; }
+                    else if (activeView === 'mesh_fem') { newMatrix[i][outCol] = 'Nyquist (mm)'; if(colMapResult2 !== -1) newMatrix[i][outCol2] = 'FEM (mm)'; }
+                    else if (activeView === 'mesh_fdtd') { newMatrix[i][outCol] = 'FDTD N=10 (mm)'; if(colMapResult2 !== -1) newMatrix[i][outCol2] = 'FDTD N=20 (mm)'; }
+                    return; 
+                }
+                
+                const xVal = parseFloat(row[colMapX]);
+                let e1Val = colMapEps1 !== -1 ? parseFloat(row[colMapEps1]) : (parseFloat(eps1) || 50);
+                let e2Val = colMapEps2 !== -1 ? parseFloat(row[colMapEps2]) : (parseFloat(eps2) || 15);
+                let e1_m1Val = colMapEps1_m1 !== -1 ? parseFloat(row[colMapEps1_m1]) : (parseFloat(eps1_m1) || 1);
+                let e2_m1Val = colMapEps2_m1 !== -1 ? parseFloat(row[colMapEps2_m1]) : (parseFloat(eps2_m1) || 0);
+                
+                if (!isNaN(xVal) && !isNaN(e1Val) && !isNaN(e2Val)) {
+                    const currentFreq = xType === 'freq' ? xVal : freq;
+                    // 带入厚度及所选单位进行计算
+                    const res = computePhysics(currentFreq, e1Val, e2Val, freqUnit, e1_m1Val, e2_m1Val, thickness, thicknessUnit);
+                    if (res) {
+                        plotData.push({
+                            x: sanitize(xVal), eps1: sanitize(e1Val), eps2: sanitize(e2Val),
+                            dp: sanitize(res.dp_cm), sigma: sanitize(res.sigma), 
+                            alpha: sanitize(res.alpha_power), transmittance: sanitize(res.T_eval_pct),
+                            reflectance: sanitize(res.reflectance),
+                            lambda_m: sanitize(res.lambda_m), lambda_m_approx: sanitize(res.lambda_m_approx),
+                            fem_nyquist: sanitize(res.fem_nyquist), fem_mesh: sanitize(res.fem_mesh),
+                            fdtd_mesh_10: sanitize(res.fdtd_mesh_10), fdtd_mesh_20: sanitize(res.fdtd_mesh_20)
+                        });
+
+                        if (activeView === 'calc_depth') newMatrix[i][outCol] = res.dp_cm;
+                        else if (activeView === 'calc_conductivity') newMatrix[i][outCol] = res.sigma;
+                        else if (activeView === 'calc_absorption') newMatrix[i][outCol] = res.alpha_power;
+                        else if (activeView === 'eval_transmittance') newMatrix[i][outCol] = res.T_eval_pct;
+                        else if (activeView === 'calc_reflectance') newMatrix[i][outCol] = res.reflectance;
+                        else if (activeView === 'mesh_wavelength') { newMatrix[i][outCol] = res.lambda_m; if(colMapResult2 !== -1) newMatrix[i][outCol2] = res.lambda_m_approx; }
+                        else if (activeView === 'mesh_fem') { newMatrix[i][outCol] = res.fem_nyquist; if(colMapResult2 !== -1) newMatrix[i][outCol2] = res.fem_mesh; }
+                        else if (activeView === 'mesh_fdtd') { newMatrix[i][outCol] = res.fdtd_mesh_10; if(colMapResult2 !== -1) newMatrix[i][outCol2] = res.fdtd_mesh_20; }
+                    }
+                }
+            });
+
+            if (plotData.length > 0) {
+                plotData.sort((a, b) => a.x - b.x);
+                setTempSweepData(plotData);
+                setIsTempPlotCalculated(true);
+                setPastedMatrix(newMatrix); 
+                setRegressionResults({}); // 清空旧的拟合结果
+                
+                if (colMapEps1 !== -1 && plotData.length > 0) setEps1(String(plotData[0].eps1));
+                if (colMapEps2 !== -1 && plotData.length > 0) setEps2(String(plotData[0].eps2));
+            } else {
+                alert("无法从表格中解析出有效的数字行，请检查您的列名映射。");
+            }
+          };
+
+          const { count: numCols, cols: colIndices } = getColumnConfig(activeView);
+          const displayMatrix = pastedMatrix.length > 0 ? pastedMatrix : Array(20).fill(null).map(() => Array(numCols).fill(''));
+
+          // 根据 activeView 获取结果曲线的数据键和名称
+          const resultKey = activeView === 'calc_depth' ? 'dp' : 
+                            activeView === 'calc_conductivity' ? 'sigma' : 
+                            activeView === 'calc_absorption' ? 'alpha' : 
+                            activeView === 'eval_transmittance' ? 'transmittance' : 
+                            activeView === 'calc_reflectance' ? 'reflectance' : 
+                            activeView === 'mesh_wavelength' ? 'lambda_m' :
+                            activeView === 'mesh_fem' ? 'fem_nyquist' :
+                            activeView === 'mesh_fdtd' ? 'fdtd_mesh_10' : '';
+                            
+          const resultName = activeView === 'calc_depth' ? '穿透深度 Dp (cm)' : 
+                             activeView === 'calc_conductivity' ? '交流电导率 σ (S/m)' : 
+                             activeView === 'calc_absorption' ? '衰减常数 α (1/m)' : 
+                             activeView === 'eval_transmittance' ? '综合透射率 T (%)' : 
+                             activeView === 'calc_reflectance' ? '界面反射率 R (-)' : 
+                             activeView === 'mesh_wavelength' ? '精确波长 λm (mm)' :
+                             activeView === 'mesh_fem' ? '奈奎斯特 λm/2 (mm)' :
+                             activeView === 'mesh_fdtd' ? 'FDTD N=10 (mm)' : '';
+                             
+          const resultColor = activeView === 'calc_depth' ? '#4f46e5' : 
+                              activeView === 'calc_conductivity' ? '#d97706' : 
+                              activeView === 'calc_absorption' ? '#ea580c' : 
+                              activeView === 'eval_transmittance' ? '#9333ea' : 
+                              activeView === 'calc_reflectance' ? '#0891b2' : 
+                              activeView === 'mesh_wavelength' ? '#0284c7' :
+                              activeView === 'mesh_fem' ? '#059669' :
+                              activeView === 'mesh_fdtd' ? '#d946ef' : '#000';
+
+          const resultKey2 = activeView === 'mesh_wavelength' ? 'lambda_m_approx' :
+                             activeView === 'mesh_fem' ? 'fem_mesh' :
+                             activeView === 'mesh_fdtd' ? 'fdtd_mesh_20' : '';
+
+          const resultName2 = activeView === 'mesh_wavelength' ? '近似波长 λm (mm)' :
+                              activeView === 'mesh_fem' ? '高精度 FEM λm/10 (mm)' :
+                              activeView === 'mesh_fdtd' ? 'FDTD N=20 (mm)' : '';
+
+          const resultColor2 = activeView === 'mesh_wavelength' ? '#0ea5e9' :
+                               activeView === 'mesh_fem' ? '#10b981' :
+                               activeView === 'mesh_fdtd' ? '#c026d3' : '#000';
+
+          const handleCurveFit = () => {
+            if (tempSweepData.length < 2) {
+                alert("请先计算或输入至少两条有效数据进行拟合！");
+                return;
+            }
+            let newReg = {};
+            let newFitFns = {};
+            
+            if (selectedPlots.eps1) {
+                let fit = performFit(tempSweepData, 'x', 'eps1', fitType);
+                if(fit && fit.text) newReg.eps1 = fit.text;
+                if(fit && fit.predict) newFitFns.eps1 = fit.predict;
+            }
+            if (selectedPlots.eps2) {
+                let fit = performFit(tempSweepData, 'x', 'eps2', fitType);
+                if(fit && fit.text) newReg.eps2 = fit.text;
+                if(fit && fit.predict) newFitFns.eps2 = fit.predict;
+            }
+            if (selectedPlots.result && resultKey) {
+                let fit = performFit(tempSweepData, 'x', resultKey, fitType);
+                if(fit && fit.text) newReg.result = fit.text;
+                if(fit && fit.predict) newFitFns.result = fit.predict;
+            }
+            if (selectedPlots.result2 && resultKey2) {
+                let fit = performFit(tempSweepData, 'x', resultKey2, fitType);
+                if(fit && fit.text) newReg.result2 = fit.text;
+                if(fit && fit.predict) newFitFns.result2 = fit.predict;
+            }
+            
+            setRegressionResults(newReg);
+
+            const updatedData = tempSweepData.map(pt => {
+                let newPt = { ...pt };
+                if (newFitFns.eps1) newPt.eps1_fit = sanitize(newFitFns.eps1(pt.x));
+                if (newFitFns.eps2) newPt.eps2_fit = sanitize(newFitFns.eps2(pt.x));
+                if (newFitFns.result) newPt[`${resultKey}_fit`] = sanitize(newFitFns.result(pt.x));
+                if (newFitFns.result2) newPt[`${resultKey2}_fit`] = sanitize(newFitFns.result2(pt.x));
+                return newPt;
+            });
+            setTempSweepData(updatedData);
+          };
+
+          // 整理当前勾选激活的图表序列
+          const activePlots = [];
+          if (selectedPlots.eps1) activePlots.push({ key: 'eps1', name: "相对介电常数 ε'", color: '#2563eb', yAxisLabel: "ε' (1)" });
+          if (selectedPlots.eps2) activePlots.push({ key: 'eps2', name: "介电损耗因子 ε''", color: '#dc2626', yAxisLabel: "ε'' (1)" });
+          if (selectedPlots.result && resultKey) activePlots.push({ key: resultKey, name: resultName, color: resultColor, yAxisLabel: resultName });
+          if (selectedPlots.result2 && resultKey2) activePlots.push({ key: resultKey2, name: resultName2, color: resultColor2, yAxisLabel: resultName2 });
+
+          return (
+            <div className="flex flex-col h-screen w-full bg-[#f0f0f0] text-[#333] font-sans selection:bg-blue-200">
+              
+              {/* 顶部标题栏 */}
+              <div className="h-8 bg-white border-b border-gray-300 flex justify-between items-center px-3 select-none shrink-0">
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="font-semibold text-gray-700">微波介电特性、吸收特性及网格划分分析</span>
+                </div>
+                <div className="flex items-center gap-3 text-gray-400">
+                   <MinusSquare size={14} className="hover:text-gray-600 cursor-pointer" />
+                   <Maximize size={14} className="hover:text-gray-600 cursor-pointer" />
+                   <XSquare size={14} className="hover:text-red-500 cursor-pointer" />
+                </div>
+              </div>
+
+              <div className="flex flex-1 overflow-hidden">
+                {/* 左侧侧边栏 */}
+                <div className="w-40 flex flex-col border-r border-gray-300 bg-[#f0f0f0] shrink-0">
+                  <div className="flex-1 flex flex-col min-h-[30%] border-b border-gray-300 bg-white">
+                    <div className="bg-[#e4e6e9] px-2 py-1 text-xs font-semibold text-gray-800 border-b border-gray-300 flex items-center gap-1 shadow-sm">
+                      <FolderOpen size={14} className="text-yellow-600" /> 模型开发器
+                    </div>
+                    <div className="flex-1 overflow-y-auto p-1 text-xs select-none">
+                      
+                      <div className="mt-1">
+                        <div className="flex items-center gap-1 py-0.5 hover:bg-blue-50 cursor-pointer" onClick={() => toggleTree('material')}>
+                           {treeOpen.material ? <ChevronDown size={12} className="text-gray-500" /> : <ChevronRight size={12} className="text-gray-500" />}
+                           <Box size={14} className="text-blue-600" /> <span className="font-semibold">材料参数计算</span>
+                        </div>
+                        {treeOpen.material && (
+                          <div className="ml-5">
+                            <div className={`flex items-center gap-1 py-0.5 cursor-pointer ${activeView === 'calc_depth' ? 'bg-[#d5e1f2] border border-[#a4bce3]' : 'border border-transparent hover:bg-blue-50'}`} onClick={() => handleNodeClick('calc_depth')}>
+                              <ChevronsDown size={14} className="text-indigo-600" /> <span className={activeView === 'calc_depth' ? 'font-semibold text-blue-900' : 'text-gray-800'}>穿透深度计算</span>
+                            </div>
+                            <div className={`flex items-center gap-1 py-0.5 cursor-pointer ${activeView === 'calc_conductivity' ? 'bg-[#d5e1f2] border border-[#a4bce3]' : 'border border-transparent hover:bg-blue-50'}`} onClick={() => handleNodeClick('calc_conductivity')}>
+                              <Zap size={14} className="text-amber-500" /> <span className={activeView === 'calc_conductivity' ? 'font-semibold text-blue-900' : 'text-gray-800'}>电导率计算</span>
+                            </div>
+                            <div className={`flex items-center gap-1 py-0.5 cursor-pointer ${activeView === 'calc_absorption' ? 'bg-[#d5e1f2] border border-[#a4bce3]' : 'border border-transparent hover:bg-blue-50'}`} onClick={() => handleNodeClick('calc_absorption')}>
+                              <TrendingDown size={14} className="text-orange-600" /> <span className={activeView === 'calc_absorption' ? 'font-semibold text-blue-900' : 'text-gray-800'}>吸波性能分析</span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="mt-1">
+                        <div className="flex items-center gap-1 py-0.5 hover:bg-blue-50 cursor-pointer" onClick={() => toggleTree('transparency')}>
+                           {treeOpen.transparency ? <ChevronDown size={12} className="text-gray-500" /> : <ChevronRight size={12} className="text-gray-500" />}
+                           <Layers size={14} className="text-purple-600" /> <span className="font-semibold">材料吸收特性</span>
+                        </div>
+                        {treeOpen.transparency && (
+                          <div className="ml-5">
+                            <div className={`flex items-center gap-1 py-0.5 cursor-pointer ${activeView === 'eval_transmittance' ? 'bg-[#d5e1f2] border border-[#a4bce3]' : 'border border-transparent hover:bg-blue-50'}`} onClick={() => handleNodeClick('eval_transmittance')}>
+                              <FileText size={14} className="text-gray-600" /> <span className={activeView === 'eval_transmittance' ? 'font-semibold text-blue-900' : 'text-gray-800'}>透射率评估</span>
+                            </div>
+                            <div className={`flex items-center gap-1 py-0.5 cursor-pointer ${activeView === 'calc_reflectance' ? 'bg-[#d5e1f2] border border-[#a4bce3]' : 'border border-transparent hover:bg-blue-50'}`} onClick={() => handleNodeClick('calc_reflectance')}>
+                              <Activity size={14} className="text-gray-600" /> <span className={activeView === 'calc_reflectance' ? 'font-semibold text-blue-900' : 'text-gray-800'}>界面反射率计算</span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="mt-1 pb-4">
+                        <div className="flex items-center gap-1 py-0.5 hover:bg-blue-50 cursor-pointer" onClick={() => toggleTree('mesh')}>
+                           {treeOpen.mesh ? <ChevronDown size={12} className="text-gray-500" /> : <ChevronRight size={12} className="text-gray-500" />}
+                           <Grid size={14} className="text-rose-600" /> <span className="font-semibold">网格划分计算</span>
+                        </div>
+                        {treeOpen.mesh && (
+                          <div className="ml-5">
+                            <div className={`flex items-center gap-1 py-0.5 cursor-pointer ${activeView === 'mesh_wavelength' ? 'bg-[#d5e1f2] border border-[#a4bce3]' : 'border border-transparent hover:bg-blue-50'}`} onClick={() => handleNodeClick('mesh_wavelength')}>
+                              <Activity size={14} className="text-gray-600" /> <span className={activeView === 'mesh_wavelength' ? 'font-semibold text-blue-900' : 'text-gray-800'}>材料波长</span>
+                            </div>
+                            <div className={`flex items-center gap-1 py-0.5 cursor-pointer ${activeView === 'mesh_fem' ? 'bg-[#d5e1f2] border border-[#a4bce3]' : 'border border-transparent hover:bg-blue-50'}`} onClick={() => handleNodeClick('mesh_fem')}>
+                              <Box size={14} className="text-gray-600" /> <span className={activeView === 'mesh_fem' ? 'font-semibold text-blue-900' : 'text-gray-800'}>有限元网格划分</span>
+                            </div>
+                            <div className={`flex items-center gap-1 py-0.5 cursor-pointer ${activeView === 'mesh_fdtd' ? 'bg-[#d5e1f2] border border-[#a4bce3]' : 'border border-transparent hover:bg-blue-50'}`} onClick={() => handleNodeClick('mesh_fdtd')}>
+                              <Layers size={14} className="text-gray-600" /> <span className={activeView === 'mesh_fdtd' ? 'font-semibold text-blue-900' : 'text-gray-800'}>FDTD网格划分</span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                    </div>
+                  </div>
+                </div>
+
+                {/* 右侧主工作区 */}
+                <div className="flex-1 flex flex-col bg-white overflow-hidden">
+                  
+                  {/* Tab 切换栏 */}
+                  <div className="flex pt-1 px-1 bg-[#e4e6e9] border-b border-gray-300 select-none gap-1 shrink-0">
+                    <div 
+                      className={`px-4 py-1 text-xs cursor-pointer border border-b-0 rounded-t-sm flex items-center gap-1.5 ${activeTab === 'main' ? 'bg-white border-gray-300 font-semibold text-blue-700 shadow-sm' : 'bg-[#f0f0f0] border-transparent text-gray-600 hover:bg-[#e8e8e8]'}`} 
+                      style={{ marginBottom: activeTab === 'main' ? '-1px' : '0', paddingBottom: activeTab === 'main' ? '5px' : '4px' }}
+                      onClick={() => setActiveTab('main')}
+                    >
+                      点计算 / 评估
+                    </div>
+                    <div 
+                      className={`px-4 py-1 text-xs cursor-pointer border border-b-0 rounded-t-sm flex items-center gap-1.5 ${activeTab === 'plot' ? 'bg-white border-gray-300 font-semibold text-blue-700 shadow-sm' : 'bg-[#f0f0f0] border-transparent text-gray-600 hover:bg-[#e8e8e8]'}`}
+                      style={{ marginBottom: activeTab === 'plot' ? '-1px' : '0', paddingBottom: activeTab === 'plot' ? '5px' : '4px' }}
+                      onClick={() => setActiveTab('plot')}
+                    >
+                      <BarChart2 size={13} className={activeTab === 'plot' ? "text-blue-600" : "text-gray-500"} />
+                      动态计算、评估及曲线绘制
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-hidden relative bg-white">
+                    
+                    {/* ======================= 主计算页 ======================= */}
+                    {activeTab === 'main' && (
+                      <div className="w-full h-full overflow-y-auto p-4">
+                        {/* 穿透深度计算 */}
+                        {activeView === 'calc_depth' && (
+                          <div className="max-w-4xl space-y-5">
+                            <h2 className="text-lg font-bold text-gray-800 border-b border-gray-300 pb-1.5 flex items-center gap-2">
+                              <ChevronsDown className="text-indigo-600" size={20} /> 穿透深度计算
+                            </h2>
+                            <div className="bg-[#f8f9fa] border border-[#e9ecef] p-3 text-xs text-gray-700 shadow-sm border-l-4 border-l-indigo-500">
+                              <div className="text-gray-800 font-semibold mb-2">计算公式：</div>
+                              
+                              <MathEq>
+                                <i className="mr-2">D<Sub>p</Sub></i> 
+                                <span className="mx-2">=</span> 
+                                <Frac num={<i>λ<Sub>0</Sub></i>} den="2π" />
+                                <span className="mx-2">·</span>
+                                <Frac 
+                                  num="1" 
+                                  den={
+                                    <Sqrt>
+                                      <Frac num={<i>ε′</i>} den="2" />
+                                      <Paren>
+                                        <Sqrt>
+                                          1 + <Paren><Frac num={<i>ε″</i>} den={<i>ε′</i>} /></Paren><Sup>2</Sup>
+                                        </Sqrt>
+                                        <span className="mx-2">-</span> 1
+                                      </Paren>
+                                    </Sqrt>
+                                  } 
+                                />
+                              </MathEq>
+
+                              <p className="text-gray-500 leading-relaxed">原理说明：穿透深度指微波功率在介质中衰减至表面初始值的 1/e（约36.8%）时所经过的距离。</p>
+                            </div>
+
+                            <div className="bg-gray-50 border border-gray-300 shadow-sm">
+                              <div className="bg-[#e4e6e9] px-2 py-1 border-b border-gray-300 text-xs font-semibold flex items-center"><span>参数设置</span></div>
+                              <div className="p-3 flex flex-wrap gap-4 items-end">
+                                <div>
+                                  <label className="block text-[11px] text-gray-600 mb-1">工作频率</label>
+                                  <div className="flex bg-white border border-gray-300 rounded-sm">
+                                    <input type="number" step="any" value={freq} onChange={(e) => { setFreq(e.target.value); resetCalculations(); }} className="w-16 px-2 py-1.5 text-xs border-none outline-none" />
+                                    <select value={freqUnit} onChange={(e) => { setFreqUnit(e.target.value); resetCalculations(); }} className="text-xs bg-gray-50 border-l border-gray-300 px-1 outline-none text-gray-700 cursor-pointer">
+                                      <option value="MHz">MHz</option><option value="GHz">GHz</option><option value="Hz">Hz</option>
+                                    </select>
+                                  </div>
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] text-gray-600 mb-1">相对介电常数 (ε')</label>
+                                  <input type="number" step="any" value={eps1} onChange={(e) => updateEps1(e.target.value)} onClick={() => setLossInputMode('eps2')} className="w-[75px] px-2 py-1.5 text-xs border border-gray-300 focus:border-blue-500 outline-none rounded-sm" />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] text-gray-600 mb-1">介电损耗因子 (ε'')</label>
+                                  <input type="number" step="any" value={eps2} onChange={(e) => updateEps2(e.target.value)} onClick={() => setLossInputMode('eps2')} readOnly={lossInputMode === 'tand'} className={`w-[75px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'tand' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500'}`} />
+                                </div>
+                                <div className="flex items-center h-[28px] px-1"><span className="text-gray-500 font-bold text-xs">或</span></div>
+                                <div>
+                                  <label className="block text-[11px] text-gray-600 mb-1">损耗正切 (tan δ)</label>
+                                  <input type="number" step="any" value={tanDStr} onChange={(e) => updateTanD(e.target.value)} onClick={() => setLossInputMode('tand')} readOnly={lossInputMode === 'eps2'} className={`w-[75px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'eps2' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500 text-blue-700 font-semibold'}`} />
+                                </div>
+                                <button onClick={() => setIsDepthCalculated(true)} className="bg-[#3b5998] hover:bg-blue-700 text-white px-4 py-1.5 text-xs rounded-sm shadow-sm flex items-center gap-1 h-[28px] transition-colors ml-auto"><Play size={12} className="text-green-400" />计算</button>
+                              </div>
+                            </div>
+                            <div>
+                              <table className="w-full text-xs border border-gray-300 shadow-sm">
+                                <thead className="bg-[#f5f6f7] text-gray-700"><tr><th className="px-2 py-1 border-r border-b font-medium text-left">属性</th><th className="px-2 py-1 border-r border-b font-medium text-left">符号</th><th className="px-2 py-1 border-r border-b font-medium text-right">计算值</th><th className="px-2 py-1 border-b font-medium text-left">单位</th></tr></thead>
+                                <tbody className="bg-white text-gray-800">
+                                  <tr className="border-b border-gray-200"><td className="px-2 py-1 border-r">功率穿透深度</td><td className="px-2 py-1 border-r font-serif italic">Dp</td><td className="px-2 py-1 border-r text-right font-mono font-semibold text-blue-700">{isDepthCalculated ? results.dp_cm : '-'}</td><td className="px-2 py-1">cm</td></tr>
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 电导率计算 */}
+                        {activeView === 'calc_conductivity' && (
+                          <div className="max-w-4xl space-y-5">
+                            <h2 className="text-lg font-bold text-gray-800 border-b border-gray-300 pb-1.5 flex items-center gap-2"><Zap className="text-amber-500" size={20} />电导率计算</h2>
+                            <div className="bg-[#f8f9fa] border border-[#e9ecef] p-3 text-xs text-gray-700 shadow-sm border-l-4 border-l-amber-500">
+                              <div className="text-gray-800 font-semibold mb-2">计算公式：</div>
+                              
+                              <MathEq>
+                                <i>σ</i>
+                                <span className="mx-3">=</span>
+                                <i>ωε<Sub>0</Sub>ε″</i>
+                                <span className="mx-3">=</span>
+                                <span>2π<i>fε<Sub>0</Sub>ε″</i></span>
+                              </MathEq>
+
+                              <p className="text-gray-500 leading-relaxed">原理说明：交流电导率反映了高频交变电磁场下，材料的高频等效电导率。</p>
+                            </div>
+                            <div className="bg-gray-50 border border-gray-300 shadow-sm">
+                              <div className="bg-[#e4e6e9] px-2 py-1 border-b border-gray-300 text-xs font-semibold flex items-center"><span>参数设置</span></div>
+                              <div className="p-3 flex flex-wrap gap-4 items-end">
+                                <div>
+                                  <label className="block text-[11px] text-gray-600 mb-1">工作频率</label>
+                                  <div className="flex bg-white border border-gray-300 rounded-sm">
+                                    <input type="number" step="any" value={freq} onChange={(e) => { setFreq(e.target.value); resetCalculations(); }} className="w-16 px-2 py-1.5 text-xs border-none outline-none" />
+                                    <select value={freqUnit} onChange={(e) => { setFreqUnit(e.target.value); resetCalculations(); }} className="text-xs bg-gray-50 border-l border-gray-300 px-1 outline-none text-gray-700 cursor-pointer">
+                                      <option value="MHz">MHz</option><option value="GHz">GHz</option><option value="Hz">Hz</option>
+                                    </select>
+                                  </div>
+                                </div>
+                                <div><label className="block text-[11px] text-gray-600 mb-1">相对介电常数 (ε')</label><input type="number" step="any" value={eps1} onChange={(e) => updateEps1(e.target.value)} onClick={() => setLossInputMode('eps2')} className="w-[75px] px-2 py-1.5 text-xs border border-gray-300 focus:border-blue-500 outline-none rounded-sm" /></div>
+                                <div><label className="block text-[11px] text-gray-600 mb-1">介电损耗因子 (ε'')</label><input type="number" step="any" value={eps2} onChange={(e) => updateEps2(e.target.value)} onClick={() => setLossInputMode('eps2')} readOnly={lossInputMode === 'tand'} className={`w-[75px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'tand' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500'}`} /></div>
+                                <div className="flex items-center h-[28px] px-1"><span className="text-gray-500 font-bold text-xs">或</span></div>
+                                <div><label className="block text-[11px] text-gray-600 mb-1">损耗正切 (tan δ)</label><input type="number" step="any" value={tanDStr} onChange={(e) => updateTanD(e.target.value)} onClick={() => setLossInputMode('tand')} readOnly={lossInputMode === 'eps2'} className={`w-[75px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'eps2' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500 text-blue-700 font-semibold'}`} /></div>
+                                <button onClick={() => setIsCondCalculated(true)} className="bg-[#3b5998] hover:bg-blue-700 text-white px-4 py-1.5 text-xs rounded-sm shadow-sm flex items-center gap-1 h-[28px] transition-colors ml-auto"><Play size={12} className="text-green-400" />计算</button>
+                              </div>
+                            </div>
+                            <div>
+                              <table className="w-full text-xs border border-gray-300 shadow-sm">
+                                <thead className="bg-[#f5f6f7] text-gray-700"><tr><th className="px-2 py-1 border-r border-b font-medium text-left">属性</th><th className="px-2 py-1 border-r border-b font-medium text-left">符号</th><th className="px-2 py-1 border-r border-b font-medium text-right">计算值</th><th className="px-2 py-1 border-b font-medium text-left">单位</th></tr></thead>
+                                <tbody className="bg-white text-gray-800"><tr className="border-b border-gray-200"><td className="px-2 py-1 border-r">交流电导率</td><td className="px-2 py-1 border-r font-serif italic">σ</td><td className="px-2 py-1 border-r text-right font-mono font-semibold text-amber-600">{isCondCalculated ? results.sigma : '-'}</td><td className="px-2 py-1">S/m</td></tr></tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 吸波性能分析 */}
+                        {activeView === 'calc_absorption' && (
+                          <div className="max-w-4xl space-y-5 animate-in fade-in duration-500">
+                            <h2 className="text-lg font-bold text-gray-800 border-b border-gray-300 pb-1.5 flex items-center gap-2">
+                              <TrendingDown className="text-orange-600" size={20} /> 吸波性能分析 (反射损耗)
+                            </h2>
+                            
+                            <div className="bg-[#f8f9fa] border border-[#e9ecef] p-4 text-xs text-gray-700 shadow-sm border-l-4 border-l-orange-500">
+                              <div className="text-gray-800 font-semibold mb-3">计算公式与分析步骤：</div>
+                              
+                              <div className="flex flex-col xl:flex-row items-center justify-center bg-white py-5 mb-4 border border-gray-200 rounded-sm overflow-x-auto gap-12 min-w-max px-6 w-full">
+                                <div className="flex items-center font-serif text-[18px] text-black whitespace-nowrap">
+                                  <i>Z<Sub>in</Sub></i>
+                                  <span className="mx-3">=</span>
+                                  <i>Z<Sub>0</Sub></i>
+                                  <Sqrt><Frac num={<i>μ<Sub>r</Sub></i>} den={<i>ε<Sub>r</Sub></i>} /></Sqrt>
+                                  <span className="not-italic mx-2 mt-1">tanh</span>
+                                  <Paren>
+                                    <i className="mr-1">j</i>
+                                    <Frac num={<span>2π<i className="ml-[1px]">fd</i></span>} den={<i>c</i>} />
+                                    <Sqrt><i>μ<Sub>r</Sub>ε<Sub>r</Sub></i></Sqrt>
+                                  </Paren>
+                                </div>
+                                <div className="flex items-center font-serif text-[18px] text-black whitespace-nowrap">
+                                  <i>RL</i>
+                                  <span className="mx-3">=</span>
+                                  <span className="not-italic mr-1 mt-1">20 lg</span>
+                                  <Abs>
+                                    <Frac 
+                                      num={<span><i>Z<Sub>in</Sub></i> - <i>Z<Sub>0</Sub></i></span>} 
+                                      den={<span><i>Z<Sub>in</Sub></i> + <i>Z<Sub>0</Sub></i></span>} 
+                                    />
+                                  </Abs>
+                                </div>
+                              </div>
+
+                              <div className="text-gray-500 leading-relaxed space-y-1.5 mt-2 px-2">
+                                  <p>1. 算出不同厚度对应的 <strong>RL (Reflection Loss)</strong> 值。</p>
+                                  <p>2. 找 <strong>RL 最低（最负）</strong> 的厚度，即该食品的 <strong>"最佳加热厚度"</strong>。</p>
+                                  <p>3. 验证对应厚度下的 <strong>|Z<Sub>in</Sub>|</strong> 值是否接近自由空间波阻抗 377 Ω。</p>
+                                  <p>4. 一般 <strong>RL &lt; -10 dB</strong> 即可认为该厚度下食品能很好地吸收微波能量。</p>
+                              </div>
+                            </div>
+
+                            <div className="bg-gray-50 border border-gray-300 shadow-sm">
+                              <div className="bg-[#e4e6e9] px-2 py-1 border-b border-gray-300 text-xs font-semibold flex items-center">
+                                <span>参数设置</span>
+                              </div>
+                              <div className="p-3 flex flex-wrap gap-4 items-end">
+                                <div>
+                                  <label className="block text-[11px] text-gray-600 mb-1">工作频率</label>
+                                  <div className="flex bg-white border border-gray-300 rounded-sm">
+                                    <input type="number" step="any" value={freq} onChange={(e) => { setFreq(e.target.value); resetCalculations(); }} className="w-16 px-2 py-1.5 text-xs border-none outline-none" />
+                                    <select value={freqUnit} onChange={(e) => { setFreqUnit(e.target.value); resetCalculations(); }} className="text-xs bg-gray-50 border-l border-gray-300 px-1 outline-none text-gray-700 cursor-pointer">
+                                      <option value="MHz">MHz</option><option value="GHz">GHz</option><option value="Hz">Hz</option>
+                                    </select>
+                                  </div>
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] text-gray-600 mb-1">相对介电常数 (ε')</label>
+                                  <input type="number" step="any" value={eps1} onChange={(e) => updateEps1(e.target.value)} onClick={() => setLossInputMode('eps2')} className="w-[75px] px-2 py-1.5 text-xs border border-gray-300 focus:border-blue-500 outline-none rounded-sm" />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] text-gray-600 mb-1">介电损耗因子 (ε'')</label>
+                                  <input type="number" step="any" value={eps2} onChange={(e) => updateEps2(e.target.value)} onClick={() => setLossInputMode('eps2')} readOnly={lossInputMode === 'tand'} className={`w-[75px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'tand' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500'}`} />
+                                </div>
+                                <div className="flex items-center h-[28px] px-1"><span className="text-gray-500 font-bold text-xs">或</span></div>
+                                <div>
+                                  <label className="block text-[11px] text-gray-600 mb-1">损耗正切 (tan δ)</label>
+                                  <input type="number" step="any" value={tanDStr} onChange={(e) => updateTanD(e.target.value)} onClick={() => setLossInputMode('tand')} readOnly={lossInputMode === 'eps2'} className={`w-[75px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'eps2' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500 text-blue-700 font-semibold'}`} />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] text-gray-600 mb-1 font-semibold text-orange-700">扫描最大厚度</label>
+                                  <div className="flex bg-white border border-orange-400 rounded-sm w-[120px]">
+                                    <input type="number" step="any" value={rlMaxThickness} onChange={(e) => { setRlMaxThickness(e.target.value); resetCalculations(); }} className="w-full px-2 py-1.5 text-xs border-none outline-none" />
+                                    <select value={rlMaxThicknessUnit} onChange={(e) => { setRlMaxThicknessUnit(e.target.value); resetCalculations(); }} className="text-xs bg-orange-50 border-l border-orange-300 px-1 py-1.5 text-orange-700 outline-none cursor-pointer flex-shrink-0">
+                                      <option value="mm">mm</option>
+                                      <option value="cm">cm</option>
+                                      <option value="m">m</option>
+                                    </select>
+                                  </div>
+                                </div>
+                                <button onClick={() => setIsAbsCalculated(true)} className="bg-[#3b5998] hover:bg-blue-700 text-white px-4 py-1.5 text-xs rounded-sm shadow-sm flex items-center gap-1 h-[28px] transition-colors ml-auto">
+                                  <Play size={12} className="text-green-400" /> 计算厚度优化
+                                </button>
+                              </div>
+                            </div>
+
+                            {isAbsCalculated && (
+                                <div className="mt-6 space-y-4 animate-in fade-in duration-500">
+                                    <h3 className="font-bold text-gray-800 text-sm border-b border-gray-300 pb-2">吸波性能评估结果</h3>
+
+                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                        <div className="bg-white border border-gray-200 shadow-sm p-4 rounded-sm border-l-4 border-l-blue-500 relative">
+                                            <div className="text-xs text-gray-500 mb-1">最佳加热厚度 (d<sub>opt</sub>)</div>
+                                            <div className="text-2xl font-mono font-bold text-blue-700">{rlResults.optD} <span className="text-sm font-normal text-gray-500">{rlMaxThicknessUnit}</span></div>
+                                        </div>
+                                        <div className="bg-white border border-gray-200 shadow-sm p-4 rounded-sm border-l-4 border-l-orange-500 relative">
+                                            <div className="text-xs text-gray-500 mb-1">最低反射损耗 (RL<sub>min</sub>)</div>
+                                            <div className="text-2xl font-mono font-bold text-orange-600">{rlResults.minRL} <span className="text-sm font-normal text-gray-500">dB</span></div>
+                                        </div>
+                                        <div className="bg-white border border-gray-200 shadow-sm p-4 rounded-sm border-l-4 border-l-purple-500 relative">
+                                            <div className="text-xs text-gray-500 mb-1">匹配输入阻抗 (|Z<sub>in</sub>|)</div>
+                                            <div className="text-2xl font-mono font-bold text-purple-700">{rlResults.optZinMag} <span className="text-sm font-normal text-gray-500">Ω</span></div>
+                                        </div>
+                                    </div>
+
+                                    <div className="bg-[#f0f4f8] border border-[#d5e1f2] p-4 rounded-sm shadow-sm">
+                                        {parseFloat(rlResults.minRL) < -10 ? (
+                                            <div className="flex items-center gap-3 text-green-700">
+                                                <CheckCircle2 size={24} className="shrink-0" />
+                                                <div>
+                                                    <span className="font-bold">吸波性能优异：</span>
+                                                    <span className="text-sm">在最佳厚度 {rlResults.optD} {rlMaxThicknessUnit} 处，RL &lt; -10 dB，说明该厚度下食品能很好地吸收微波能量。</span>
+                                                </div>
+                                            </div>
+                                        ) : parseFloat(rlResults.minRL) < -5 ? (
+                                            <div className="flex items-center gap-3 text-yellow-700">
+                                                <AlertTriangle size={24} className="shrink-0" />
+                                                <div>
+                                                    <span className="font-bold">吸波性能一般：</span>
+                                                    <span className="text-sm">在最佳厚度 {rlResults.optD} {rlMaxThicknessUnit} 处，RL 介于 -5 ~ -10 dB，仍存在一定比例的反射。</span>
+                                                </div>
+                                            </div>
+                                        ) : (
+                                            <div className="flex items-center gap-3 text-red-700">
+                                                <XCircle size={24} className="shrink-0" />
+                                                <div>
+                                                    <span className="font-bold">吸波性能较差：</span>
+                                                    <span className="text-sm">最小 RL 仍高于 -5 dB，材料自身的阻抗特性导致微波极难有效进入内部。</span>
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    <div className="bg-white border border-gray-200 shadow-sm p-4 rounded-sm">
+                                        <h4 className="text-xs font-bold text-gray-700 mb-4 flex items-center gap-2"><BarChart2 size={14}/> 反射损耗 (RL) 随材料厚度变化曲线</h4>
+                                        <div className="h-64 w-full">
+                                            <ResponsiveContainer width="100%" height="100%">
+                                                <LineChart data={rlSweepData} margin={{ top: 5, right: 20, bottom: 20, left: 0 }}>
+                                                    <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                                                    <XAxis dataKey="thickness" type="number" domain={['dataMin', 'dataMax']} tick={{fontSize: 11}} label={{ value: `材料厚度 (${rlMaxThicknessUnit})`, position: 'bottom', offset: 0, fontSize: 11 }} />
+                                                    <YAxis tick={{fontSize: 11}} label={{ value: '反射损耗 RL (dB)', angle: -90, position: 'insideLeft', fontSize: 11, dy: 40 }} />
+                                                    <Tooltip contentStyle={{ fontSize: '11px', borderRadius: '4px' }} />
+                                                    <ReferenceLine y={-10} stroke="red" strokeDasharray="3 3" label={{ position: 'insideTopLeft', value: '合格线 (-10 dB)', fill: 'red', fontSize: 10 }} />
+                                                    <Line type="monotone" name="RL (dB)" dataKey="RL" stroke="#ea580c" strokeWidth={2} dot={false} activeDot={{ r: 4 }} />
+                                                </LineChart>
+                                            </ResponsiveContainer>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* 透射率评估 */}
+                        {activeView === 'eval_transmittance' && (
+                          <div className="max-w-4xl space-y-5">
+                            <h2 className="text-lg font-bold text-gray-800 border-b border-gray-300 pb-1.5 flex items-center gap-2"><FileText className="text-gray-600" size={20} />透射率评估</h2>
+                            <div className="bg-[#f8f9fa] border border-[#e9ecef] p-4 text-xs text-gray-700 shadow-sm border-l-4 border-l-gray-500">
+                              <div className="text-gray-800 font-semibold mb-3">计算公式与判断依据：</div>
+                              
+                              <div className="flex flex-col sm:flex-row items-center justify-center bg-white py-5 mb-4 border border-gray-200 rounded-sm overflow-x-auto gap-16 min-w-max px-6 w-full">
+                                <div className="flex items-center font-serif text-[18px] text-black whitespace-nowrap">
+                                  <i>R</i>
+                                  <span className="mx-3">=</span>
+                                  <Paren>
+                                    <Frac 
+                                      num={<span><Sqrt><i>ε′</i></Sqrt> - 1</span>}
+                                      den={<span><Sqrt><i>ε′</i></Sqrt> + 1</span>}
+                                    />
+                                  </Paren><Sup>2</Sup>
+                                </div>
+                                <div className="flex items-center font-serif text-[18px] text-black whitespace-nowrap">
+                                  <i>T</i>
+                                  <span className="mx-3">=</span>
+                                  <span>(1 - <i>R</i>)<Sup>2</Sup></span>
+                                  <i className="ml-1">e</i><Sup>-d / D<Sub>p</Sub></Sup>
+                                </div>
+                              </div>
+
+                              <p className="text-gray-500 leading-relaxed mt-2">原理说明：透射率评估基于正入射平面波在两种不同介质界面处的菲涅尔反射原理以及内部能量的衰减。综合透射率越高，说明微波能量越容易穿透该物料。您可以切换至“动态计算、评估及曲线绘制”选项卡来批量计算随温度/频率变化的曲线。</p>
+                            </div>
+
+                            <div className="bg-gray-50 border border-gray-300 shadow-sm">
+                              <div className="bg-[#e4e6e9] px-2 py-1 border-b border-gray-300 text-xs font-semibold flex items-center"><span>评估参数设置</span></div>
+                              <div className="p-3 flex flex-col gap-3">
+                                <div className="flex flex-wrap gap-4 items-end">
+                                  <div>
+                                    <label className="block text-[11px] text-gray-600 mb-1">工作频率</label>
+                                    <div className="flex bg-white border border-gray-300 rounded-sm w-[130px]">
+                                      <input type="number" step="any" value={freq} onChange={(e) => { setFreq(e.target.value); resetCalculations(); }} className="w-16 px-2 py-1.5 text-xs border-none outline-none" />
+                                      <select value={freqUnit} onChange={(e) => { setFreqUnit(e.target.value); resetCalculations(); }} className="text-xs bg-gray-50 border-l border-gray-300 px-1 outline-none text-gray-700 cursor-pointer flex-1"><option value="MHz">MHz</option><option value="GHz">GHz</option><option value="Hz">Hz</option></select>
+                                    </div>
+                                  </div>
+                                  <div><label className="block text-[11px] text-gray-600 mb-1">相对介电常数 (ε')</label><input type="number" step="any" value={eps1} onChange={(e) => updateEps1(e.target.value)} onClick={() => setLossInputMode('eps2')} className="w-[85px] px-2 py-1.5 text-xs border border-gray-300 focus:border-blue-500 outline-none rounded-sm" /></div>
+                                  <div><label className="block text-[11px] text-gray-600 mb-1">介电损耗因子 (ε'')</label><input type="number" step="any" value={eps2} onChange={(e) => updateEps2(e.target.value)} onClick={() => setLossInputMode('eps2')} readOnly={lossInputMode === 'tand'} className={`w-[85px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'tand' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500'}`} /></div>
+                                  <div className="flex items-center h-[28px] px-1"><span className="text-gray-500 font-bold text-xs">或</span></div>
+                                  <div><label className="block text-[11px] text-gray-600 mb-1">损耗正切 (tan δ)</label><input type="number" step="any" value={tanDStr} onChange={(e) => updateTanD(e.target.value)} onClick={() => setLossInputMode('tand')} readOnly={lossInputMode === 'eps2'} className={`w-[85px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'eps2' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500 text-blue-700 font-semibold'}`} /></div>
+                                  <div>
+                                    <label className="block text-[11px] text-gray-600 mb-1 font-semibold text-blue-700">材料厚度 (d)</label>
+                                    <div className="flex bg-white border border-blue-400 rounded-sm w-[120px]">
+                                      <input type="number" step="any" value={thickness} onChange={(e) => { setThickness(e.target.value); resetCalculations(); }} className="w-full px-2 py-1.5 text-xs border-none outline-none" />
+                                      <select value={thicknessUnit} onChange={(e) => { setThicknessUnit(e.target.value); resetCalculations(); }} className="text-xs bg-blue-50 border-l border-blue-300 px-1 py-1.5 text-blue-700 outline-none cursor-pointer flex-shrink-0">
+                                        <option value="mm">mm</option>
+                                        <option value="cm">cm</option>
+                                        <option value="m">m</option>
+                                      </select>
+                                    </div>
+                                  </div>
+                                  <button onClick={() => setIsTransCalculated(true)} className="bg-[#3b5998] hover:bg-blue-700 text-white px-5 py-1.5 text-xs rounded-sm shadow-sm flex items-center gap-1.5 h-[28px] transition-colors ml-auto font-medium"><Play size={12} className="text-green-400" />点评估</button>
+                                </div>
+                              </div>
+                            </div>
+
+                            {isTransCalculated && (
+                              <div className="mt-6 space-y-4 animate-in fade-in duration-500">
+                                <h3 className="font-bold text-gray-800 text-sm border-b border-gray-300 pb-2">判断流程图（实用步骤）及点计算结果</h3>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <div className="bg-white border border-gray-200 shadow-sm p-4 rounded-sm relative">
+                                        <div className="absolute top-0 left-0 w-1 h-full bg-blue-500 rounded-l-sm"></div>
+                                        <div className="font-bold text-sm text-gray-800 mb-3 pl-2 flex items-center gap-2"><span className="bg-blue-100 text-blue-700 w-5 h-5 rounded-full flex items-center justify-center text-xs">1</span>介电参数与反射率 (R)</div>
+                                        <div className="text-xs text-gray-600 space-y-2 pl-2">
+                                            <div className="flex justify-between items-center bg-gray-50 p-1.5 rounded"><span>相对介电常数 (ε<sub>r</sub>')</span> <span className="font-mono text-gray-800 font-semibold">{eps1}</span></div>
+                                            <div className="flex justify-between items-center bg-gray-50 p-1.5 rounded"><span>损耗正切 (tan δ)</span> <span className="font-mono text-gray-800 font-semibold">{results.tanDelta}</span></div>
+                                            <div className="flex justify-between items-center font-semibold text-gray-800 pt-2 border-t border-gray-100 mt-2"><span>界面反射率 (R)</span> <span className="font-mono text-base">{results.R_eval_pct}%</span></div>
+                                        </div>
+                                        <div className="mt-3 pl-2">
+                                            {parseFloat(results.R_eval_pct) < 10 ? <span className="inline-flex items-center gap-1 bg-green-100 text-green-700 px-2 py-1 rounded-sm text-[11px] font-semibold border border-green-200"><CheckCircle2 size={12}/> R &lt; 10% (通过，进入下一步)</span> : parseFloat(results.R_eval_pct) > 30 ? <span className="inline-flex items-center gap-1 bg-red-100 text-red-700 px-2 py-1 rounded-sm text-[11px] font-semibold border border-red-200"><XCircle size={12}/> R &gt; 30% (反射太强，不透明)</span> : <span className="inline-flex items-center gap-1 bg-yellow-100 text-yellow-700 px-2 py-1 rounded-sm text-[11px] font-semibold border border-yellow-200"><AlertTriangle size={12}/> 10% ≤ R ≤ 30% (反射较强)</span>}
+                                        </div>
+                                    </div>
+                                    <div className="bg-white border border-gray-200 shadow-sm p-4 rounded-sm relative">
+                                        <div className="absolute top-0 left-0 w-1 h-full bg-indigo-500 rounded-l-sm"></div>
+                                        <div className="font-bold text-sm text-gray-800 mb-3 pl-2 flex items-center gap-2"><span className="bg-indigo-100 text-indigo-700 w-5 h-5 rounded-full flex items-center justify-center text-xs">2</span>穿透深度与厚度对比</div>
+                                        <div className="text-xs text-gray-600 space-y-2 pl-2">
+                                            <div className="flex justify-between items-center bg-gray-50 p-1.5 rounded"><span>功率穿透深度 (d<sub>p</sub>)</span> <span className="font-mono text-gray-800 font-semibold">{results.dp_cm} cm</span></div>
+                                            <div className="flex justify-between items-center bg-gray-50 p-1.5 rounded"><span>材料厚度 (d)</span> <span className="font-mono text-gray-800 font-semibold">{thickness} {thicknessUnit}</span></div>
+                                            <div className="flex justify-between items-center font-semibold text-gray-800 pt-2 border-t border-gray-100 mt-2"><span>比值 (d<sub>p</sub> / d)</span> <span className="font-mono text-base">{results.dp_d_ratio}</span></div>
+                                        </div>
+                                        <div className="mt-3 pl-2">
+                                            {parseFloat(results.dp_d_ratio) >= 10 ? <span className="inline-flex items-center gap-1 bg-green-100 text-green-700 px-2 py-1 rounded-sm text-[11px] font-semibold border border-green-200"><CheckCircle2 size={12}/> d<sub>p</sub> ≫ d (吸收可忽略)</span> : <span className="inline-flex items-center gap-1 bg-orange-100 text-orange-700 px-2 py-1 rounded-sm text-[11px] font-semibold border border-orange-200"><AlertTriangle size={12}/> d<sub>p</sub> 与 d 接近或更小 (吸收明显)</span>}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="bg-white border border-gray-200 shadow-sm p-4 rounded-sm relative">
+                                    <div className="absolute top-0 left-0 w-1 h-full bg-purple-500 rounded-l-sm"></div>
+                                    <div className="font-bold text-sm text-gray-800 mb-2 pl-2 flex items-center gap-2"><span className="bg-purple-100 text-purple-700 w-5 h-5 rounded-full flex items-center justify-center text-xs">3</span>综合透射率计算 (T)</div>
+                                    <div className="flex flex-col sm:flex-row sm:items-center gap-4 pl-2 mt-3">
+                                        <div className="text-[40px] font-mono text-purple-700 font-light leading-none tracking-tight">{results.T_eval_pct}<span className="text-2xl text-purple-500 ml-1">%</span></div>
+                                        <div className="flex-1">
+                                            {parseFloat(results.T_eval_pct) > 80 ? <div className="text-green-600 font-bold text-sm bg-green-50 p-2 rounded border border-green-100 inline-block">T &gt; 80% → 微波能量穿透良好</div> : parseFloat(results.T_eval_pct) < 50 ? <div className="text-red-600 font-bold text-sm bg-red-50 p-2 rounded border border-red-100 inline-block">T &lt; 50% → 微波能量无法有效穿透</div> : <div className="text-yellow-600 font-bold text-sm bg-yellow-50 p-2 rounded border border-yellow-100 inline-block">50% ≤ T ≤ 80% → 部分微波透射</div>}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="bg-[#f0f4f8] border border-[#d5e1f2] p-5 rounded-sm shadow-sm mt-4">
+                                    <h4 className="font-bold text-gray-800 text-sm mb-3 border-b border-[#d5e1f2] pb-2">实用判断阈值（点评估判定结果）</h4>
+                                    {parseFloat(eps1) < 3 && parseFloat(results.tanDelta) < 0.001 && parseFloat(results.dp_d_ratio) >= 10 ? (
+                                        <div className="flex items-start gap-3"><div className="bg-emerald-500 text-white rounded p-1.5 mt-0.5"><CheckCircle2 size={20}/></div><div><div className="text-emerald-700 font-bold text-base">判定为：更严格的高性能微波透明材料（如雷达罩、微波基板）</div><div className="text-xs text-gray-600 mt-1.5 flex items-center gap-2">判定依据满足: <span className="bg-white border border-gray-200 px-1.5 py-0.5 rounded font-mono">ε<sub>r</sub>' &lt; 3</span><span className="bg-white border border-gray-200 px-1.5 py-0.5 rounded font-mono">tan δ &lt; 0.001</span><span className="bg-white border border-gray-200 px-1.5 py-0.5 rounded font-mono">d<sub>p</sub> ≫ d</span></div></div></div>
+                                    ) : parseFloat(eps1) < 4 && parseFloat(results.tanDelta) < 0.01 && parseFloat(results.dp_d_ratio) >= 10 ? (
+                                        <div className="flex items-start gap-3"><div className="bg-blue-500 text-white rounded p-1.5 mt-0.5"><CheckCircle2 size={20}/></div><div><div className="text-blue-700 font-bold text-base">判定为：合格的微波透明材料</div><div className="text-xs text-gray-600 mt-1.5 flex items-center gap-2 flex-wrap">判定依据满足全部基本条件: <span className="bg-white border border-gray-200 px-1.5 py-0.5 rounded font-mono">ε<sub>r</sub>' &lt; 4</span><span className="bg-white border border-gray-200 px-1.5 py-0.5 rounded font-mono">tan δ &lt; 0.01</span><span className="bg-white border border-gray-200 px-1.5 py-0.5 rounded font-mono">d<sub>p</sub> ≫ d</span></div></div></div>
+                                    ) : (
+                                        <div className="flex items-start gap-3"><div className="bg-red-500 text-white rounded p-1.5 mt-0.5"><XCircle size={20}/></div><div><div className="text-red-700 font-bold text-base">判定为：非理想微波透明材料（不透明 / 吸波明显）</div><div className="text-xs text-gray-600 mt-1.5">判定依据：未能同时满足 <span className="font-mono bg-white border border-gray-200 px-1 rounded mx-0.5">ε<sub>r</sub>' &lt; 4</span>, <span className="font-mono bg-white border border-gray-200 px-1 rounded mx-0.5">tan δ &lt; 0.01</span>, <span className="font-mono bg-white border border-gray-200 px-1 rounded mx-0.5">d<sub>p</sub> ≫ d</span> 的所有要求。材料内部吸收损耗过大或表面反射过高。</div></div></div>
+                                    )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* 界面反射率 */}
+                        {activeView === 'calc_reflectance' && (
+                          <div className="max-w-4xl space-y-5">
+                            <h2 className="text-lg font-bold text-gray-800 border-b border-gray-300 pb-1.5 flex items-center gap-2"><Activity className="text-cyan-600" size={20} />材料界面反射率计算</h2>
+                            <div className="bg-[#f8f9fa] border border-[#e9ecef] p-4 text-xs text-gray-700 shadow-sm border-l-4 border-l-cyan-500">
+                              
+                              <div className="flex flex-col md:flex-row gap-6 mb-2">
+                                <div className="flex-1 flex flex-col">
+                                  <span className="font-bold text-gray-800 text-[13px] mb-2 text-center">物料折射率计算公式</span>
+                                  <MathEq>
+                                    <i>n</i>
+                                    <span className="mx-3">=</span>
+                                    <Frac num={<i>c<Sub>0</Sub></i>} den={<i>c</i>} />
+                                    <span className="mx-3">=</span>
+                                    <Sqrt><i>ε′<Sub>r</Sub></i></Sqrt>
+                                  </MathEq>
+                                </div>
+                                <div className="flex-1 flex flex-col">
+                                  <span className="font-bold text-gray-800 text-[13px] mb-2 text-center">菲涅耳反射公式（垂直入射情形）</span>
+                                  <MathEq>
+                                    <i>R</i>
+                                    <span className="mx-3">=</span>
+                                    <Paren>
+                                      <Frac num={<span><i>n<Sub>2</Sub></i> - <i>n<Sub>1</Sub></i></span>} den={<span><i>n<Sub>2</Sub></i> + <i>n<Sub>1</Sub></i></span>} />
+                                    </Paren><Sup>2</Sup>
+                                  </MathEq>
+                                </div>
+                              </div>
+
+                              <p className="text-gray-500 leading-relaxed mt-3 border-t border-gray-200 pt-3">原理说明：物料折射率可通过真空中光速与介质中光速的比值计算，也可由相对介电常数近似求得。垂直入射时，界面反射率 R 由两侧介质折射率的差异决定。</p>
+                            </div>
+                            <div className="bg-gray-50 border border-gray-300 shadow-sm">
+                              <div className="bg-[#e4e6e9] px-2 py-1 border-b border-gray-300 text-xs font-semibold flex items-center"><span>参数设置</span></div>
+                              <div className="p-3 flex flex-col gap-3">
+                                <div className="flex items-end gap-4 border-b border-gray-200 pb-3">
+                                  <div>
+                                    <label className="block text-[11px] text-gray-600 mb-1 font-semibold">工作频率</label>
+                                    <div className="flex bg-white border border-gray-300 rounded-sm">
+                                      <input type="number" step="any" value={freq} onChange={(e) => { setFreq(e.target.value); resetCalculations(); }} className="w-20 px-2 py-1.5 text-xs border-none outline-none" />
+                                      <select value={freqUnit} onChange={(e) => { setFreqUnit(e.target.value); resetCalculations(); }} className="text-xs bg-gray-50 border-l border-gray-300 px-1 outline-none text-gray-700 cursor-pointer">
+                                        <option value="MHz">MHz</option><option value="GHz">GHz</option><option value="Hz">Hz</option>
+                                      </select>
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap gap-6 items-end">
+                                  <div className="flex flex-col gap-2 p-2 bg-[#f8f9fa] border border-gray-200 rounded">
+                                    <span className="text-[11px] font-bold text-gray-700 border-l-2 border-cyan-500 pl-1">微波所在介质 (介质1)</span>
+                                    <div className="flex gap-4">
+                                      <div><label className="block text-[10px] text-gray-500 mb-1">物料名称</label><input type="text" value={mat1Name} onChange={(e) => { setMat1Name(e.target.value); resetCalculations(); }} className="w-20 px-2 py-1 text-xs border border-gray-300 focus:border-cyan-500 outline-none rounded-sm bg-white" placeholder="如: 空气" /></div>
+                                      <div><label className="block text-[10px] text-gray-500 mb-1">相对介电常数 (ε₁')</label><input type="number" step="any" value={eps1_m1} onChange={(e) => { setEps1_m1(e.target.value); resetCalculations(); }} className="w-24 px-2 py-1 text-xs border border-gray-300 focus:border-cyan-500 outline-none rounded-sm bg-white" /></div>
+                                      <div><label className="block text-[10px] text-gray-500 mb-1">介电损耗因子 (ε₁'')</label><input type="number" step="any" value={eps2_m1} onChange={(e) => { setEps2_m1(e.target.value); resetCalculations(); }} className="w-24 px-2 py-1 text-xs border border-gray-300 focus:border-cyan-500 outline-none rounded-sm bg-white" /></div>
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-col gap-2 p-2 bg-[#f8f9fa] border border-gray-200 rounded">
+                                    <span className="text-[11px] font-bold text-gray-700 border-l-2 border-blue-500 pl-1">微波即将进入介质 (介质2)</span>
+                                    <div className="flex items-end gap-4">
+                                      <div><label className="block text-[10px] text-gray-500 mb-1">物料名称</label><input type="text" value={mat2Name} onChange={(e) => { setMat2Name(e.target.value); resetCalculations(); }} className="w-20 px-2 py-1 text-xs border border-gray-300 focus:border-blue-500 outline-none rounded-sm bg-white" placeholder="如: 物料" /></div>
+                                      <div><label className="block text-[10px] text-gray-500 mb-1">相对介电常数 (ε₂')</label><input type="number" step="any" value={eps1} onChange={(e) => updateEps1(e.target.value)} onClick={() => setLossInputMode('eps2')} className="w-24 px-2 py-1 text-xs border border-gray-300 focus:border-blue-500 outline-none rounded-sm bg-white" /></div>
+                                      <div><label className="block text-[10px] text-gray-500 mb-1">介电损耗因子 (ε₂'')</label><input type="number" step="any" value={eps2} onChange={(e) => updateEps2(e.target.value)} onClick={() => setLossInputMode('eps2')} readOnly={lossInputMode === 'tand'} className={`w-24 px-2 py-1 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'tand' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500'}`} /></div>
+                                      <div className="flex items-center h-[24px] px-1"><span className="text-gray-500 font-bold text-[10px]">或</span></div>
+                                      <div><label className="block text-[10px] text-gray-500 mb-1">损耗正切 (tan δ)</label><input type="number" step="any" value={tanDStr} onChange={(e) => updateTanD(e.target.value)} onClick={() => setLossInputMode('tand')} readOnly={lossInputMode === 'eps2'} className={`w-24 px-2 py-1 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'eps2' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500 text-blue-700 font-semibold'}`} /></div>
+                                    </div>
+                                  </div>
+                                  <div className="pb-1"><button onClick={() => setIsReflectCalculated(true)} className="bg-[#3b5998] hover:bg-blue-700 text-white px-5 py-1.5 text-xs rounded-sm shadow-sm flex items-center gap-1 h-[28px] transition-colors ml-auto"><Play size={12} className="text-green-400" />计算</button></div>
+                                </div>
+                              </div>
+                            </div>
+                            <div>
+                              <table className="w-full text-xs border border-gray-300 shadow-sm">
+                                <thead className="bg-[#f5f6f7] text-gray-700"><tr><th className="px-2 py-1 border-r border-b font-medium text-left">属性</th><th className="px-2 py-1 border-r border-b font-medium text-left">符号</th><th className="px-2 py-1 border-r border-b font-medium text-right">计算值</th><th className="px-2 py-1 border-b font-medium text-left">单位</th></tr></thead>
+                                <tbody className="bg-white text-gray-800">
+                                  <tr className="border-b border-gray-200"><td className="px-2 py-1 border-r">介质 1 ({mat1Name || '-'}) 折射率</td><td className="px-2 py-1 border-r font-serif italic">n₁</td><td className="px-2 py-1 border-r text-right font-mono text-gray-700">{isReflectCalculated ? results.n_mat1 : '-'}</td><td className="px-2 py-1">1</td></tr>
+                                  <tr className="border-b border-gray-200 bg-gray-50"><td className="px-2 py-1 border-r">介质 2 ({mat2Name || '-'}) 折射率</td><td className="px-2 py-1 border-r font-serif italic">n₂</td><td className="px-2 py-1 border-r text-right font-mono text-gray-700">{isReflectCalculated ? results.n_mat2 : '-'}</td><td className="px-2 py-1">1</td></tr>
+                                  <tr className="border-b border-gray-200"><td className="px-2 py-1 border-r font-semibold text-gray-800">界面反射率 ({mat1Name || '-'} - {mat2Name || '-'})</td><td className="px-2 py-1 border-r font-serif italic font-semibold">R</td><td className="px-2 py-1 border-r text-right font-mono font-semibold text-cyan-700">{isReflectCalculated ? results.reflectance : '-'}</td><td className="px-2 py-1 font-semibold">1</td></tr>
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 网格划分 - 波长 */}
+                        {activeView === 'mesh_wavelength' && (
+                          <div className="max-w-4xl space-y-5">
+                            <h2 className="text-lg font-bold text-gray-800 border-b border-gray-300 pb-1.5 flex items-center gap-2"><Activity className="text-gray-600" size={20} />材料波长</h2>
+                            <div className="bg-[#f8f9fa] border border-[#e9ecef] p-3 text-xs text-gray-700 shadow-sm border-l-4 border-l-gray-500">
+                              <div className="text-gray-800 font-semibold mb-2">计算公式：</div>
+                              
+                              <MathEq>
+                                <i>λ<Sub>m</Sub></i>
+                                <span className="mx-3">=</span>
+                                <Frac num="2π" den={<i>β</i>} />
+                                <span className="mx-3">=</span>
+                                <Frac 
+                                  num={<span><i>λ<Sub>0</Sub></i><Sqrt>2</Sqrt></span>}
+                                  den={
+                                    <Sqrt>
+                                      <i>ε′</i> + <Sqrt><i>ε′</i><Sup>2</Sup> + <i>ε″</i><Sup>2</Sup></Sqrt>
+                                    </Sqrt>
+                                  }
+                                />
+                              </MathEq>
+
+                              <div className="flex items-center gap-2 mt-4 mb-2"><span className="font-bold text-gray-800 text-[13px]">低损耗近似 (ε″ ≪ ε′)</span><span className="text-gray-500 text-xs">当损耗较小时可简化为：</span></div>
+                              
+                              <MathEq>
+                                <i>λ<Sub>m</Sub></i>
+                                <span className="mx-3">≈</span>
+                                <Frac num={<i>λ<Sub>0</Sub></i>} den={<Sqrt><i>ε′</i></Sqrt>} />
+                                <span className="mx-3">=</span>
+                                <Frac num={<i>c</i>} den={<span><i>f</i><Sqrt><i>ε′</i></Sqrt></span>} />
+                              </MathEq>
+
+                              <p className="text-gray-500 leading-relaxed mt-2">原理说明：介质内波长是指电磁波在进入高介电材料后，由于传播相速度降低而相应缩短的实际空间波长周期。它是决定腔体驻波分布和网格划分尺寸的基础物理参数。低损耗材料通常直接使用简化公式。</p>
+                            </div>
+                            <div className="bg-gray-50 border border-gray-300 shadow-sm">
+                              <div className="bg-[#e4e6e9] px-2 py-1 border-b border-gray-300 text-xs font-semibold flex items-center"><span>参数设置</span></div>
+                              <div className="p-3 flex flex-wrap gap-4 items-end">
+                                <div>
+                                  <label className="block text-[11px] text-gray-600 mb-1">工作频率</label>
+                                  <div className="flex bg-white border border-gray-300 rounded-sm">
+                                    <input type="number" step="any" value={freq} onChange={(e) => { setFreq(e.target.value); resetCalculations(); }} className="w-16 px-2 py-1.5 text-xs border-none outline-none" />
+                                    <select value={freqUnit} onChange={(e) => { setFreqUnit(e.target.value); resetCalculations(); }} className="text-xs bg-gray-50 border-l border-gray-300 px-1 outline-none text-gray-700 cursor-pointer">
+                                      <option value="MHz">MHz</option><option value="GHz">GHz</option><option value="Hz">Hz</option>
+                                    </select>
+                                  </div>
+                                </div>
+                                <div><label className="block text-[11px] text-gray-600 mb-1">相对介电常数 (ε')</label><input type="number" step="any" value={eps1} onChange={(e) => updateEps1(e.target.value)} onClick={() => setLossInputMode('eps2')} className="w-[75px] px-2 py-1.5 text-xs border border-gray-300 focus:border-blue-500 outline-none rounded-sm" /></div>
+                                <div><label className="block text-[11px] text-gray-600 mb-1">介电损耗因子 (ε'')</label><input type="number" step="any" value={eps2} onChange={(e) => updateEps2(e.target.value)} onClick={() => setLossInputMode('eps2')} readOnly={lossInputMode === 'tand'} className={`w-[75px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'tand' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500'}`} /></div>
+                                <div className="flex items-center h-[28px] px-1"><span className="text-gray-500 font-bold text-xs">或</span></div>
+                                <div><label className="block text-[11px] text-gray-600 mb-1">损耗正切 (tan δ)</label><input type="number" step="any" value={tanDStr} onChange={(e) => updateTanD(e.target.value)} onClick={() => setLossInputMode('tand')} readOnly={lossInputMode === 'eps2'} className={`w-[75px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'eps2' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500 text-blue-700 font-semibold'}`} /></div>
+                                <button onClick={() => setIsWaveCalculated(true)} className="bg-[#3b5998] hover:bg-blue-700 text-white px-4 py-1.5 text-xs rounded-sm shadow-sm flex items-center gap-1 h-[28px] transition-colors ml-auto"><Play size={12} className="text-green-400" />计算</button>
+                              </div>
+                            </div>
+                            <div>
+                              <table className="w-full text-xs border border-gray-300 shadow-sm">
+                                <thead className="bg-[#f5f6f7] text-gray-700"><tr><th className="px-2 py-1 border-r border-b font-medium text-left">属性</th><th className="px-2 py-1 border-r border-b font-medium text-left">符号</th><th className="px-2 py-1 border-r border-b font-medium text-right">计算值</th><th className="px-2 py-1 border-b font-medium text-left">单位</th></tr></thead>
+                                <tbody className="bg-white text-gray-800">
+                                  <tr className="border-b border-gray-200"><td className="px-2 py-1 border-r font-semibold">精确计算值 (全公式)</td><td className="px-2 py-1 border-r font-serif italic">λm</td><td className="px-2 py-1 border-r text-right font-mono font-semibold text-blue-700">{isWaveCalculated ? results.lambda_m : '-'}</td><td className="px-2 py-1">mm</td></tr>
+                                  <tr className="border-b border-gray-200 bg-gray-50"><td className="px-2 py-1 border-r font-semibold text-gray-600">简化计算值 (低损耗近似)</td><td className="px-2 py-1 border-r font-serif italic text-gray-600">λm (近似)</td><td className="px-2 py-1 border-r text-right font-mono text-gray-600">{isWaveCalculated ? results.lambda_m_approx : '-'}</td><td className="px-2 py-1 text-gray-600">mm</td></tr>
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 网格划分 - FEM */}
+                        {activeView === 'mesh_fem' && (
+                          <div className="max-w-4xl space-y-5">
+                            <h2 className="text-lg font-bold text-gray-800 border-b border-gray-300 pb-1.5 flex items-center gap-2"><Box className="text-gray-600" size={20} />有限元网格划分</h2>
+                            <div className="bg-[#f8f9fa] border border-[#e9ecef] p-4 text-xs text-gray-700 shadow-sm border-l-4 border-l-gray-500">
+                              
+                              <div className="flex flex-col md:flex-row gap-6 mb-2">
+                                <div className="flex-1 flex flex-col">
+                                  <span className="font-bold text-gray-800 text-[13px] mb-2 text-center">奈奎斯特计算公式</span>
+                                  <MathEq>
+                                    <span>Δ<i>x</i></span>
+                                    <span className="mx-4">≤</span>
+                                    <Frac num={<i>λ<Sub>min</Sub></i>} den="2" />
+                                  </MathEq>
+                                </div>
+                                <div className="flex-1 flex flex-col">
+                                  <span className="font-bold text-gray-800 text-[13px] mb-2 text-center">推荐网格划分</span>
+                                  <MathEq>
+                                    <i>h<Sub>max</Sub></i>
+                                    <span className="mx-4">≤</span>
+                                    <Frac num={<i>λ<Sub>min</Sub></i>} den="10" />
+                                  </MathEq>
+                                </div>
+                              </div>
+
+                              <p className="text-gray-500 leading-relaxed mt-3 border-t border-gray-200 pt-3">原理说明：为保证有限元法（FEM）在频域计算中的空间离散化精度，理论上依据奈奎斯特采样定理，最大网格尺寸不能超过半个介质内波长。但在实际工程仿真中，为确保计算收敛和高精度，通常推荐将求解域内的最大网格单元尺寸严格限制在不超过介质内波长的十分之一。</p>
+                            </div>
+                            <div className="bg-gray-50 border border-gray-300 shadow-sm">
+                              <div className="bg-[#e4e6e9] px-2 py-1 border-b border-gray-300 text-xs font-semibold flex items-center"><span>参数设置</span></div>
+                              <div className="p-3 flex flex-wrap gap-4 items-end">
+                                <div>
+                                  <label className="block text-[11px] text-gray-600 mb-1">工作频率</label>
+                                  <div className="flex bg-white border border-gray-300 rounded-sm">
+                                    <input type="number" step="any" value={freq} onChange={(e) => { setFreq(e.target.value); resetCalculations(); }} className="w-16 px-2 py-1.5 text-xs border-none outline-none" />
+                                    <select value={freqUnit} onChange={(e) => { setFreqUnit(e.target.value); resetCalculations(); }} className="text-xs bg-gray-50 border-l border-gray-300 px-1 outline-none text-gray-700 cursor-pointer">
+                                      <option value="MHz">MHz</option><option value="GHz">GHz</option><option value="Hz">Hz</option>
+                                    </select>
+                                  </div>
+                                </div>
+                                <div><label className="block text-[11px] text-gray-600 mb-1">相对介电常数 (ε')</label><input type="number" step="any" value={eps1} onChange={(e) => updateEps1(e.target.value)} onClick={() => setLossInputMode('eps2')} className="w-[75px] px-2 py-1.5 text-xs border border-gray-300 focus:border-blue-500 outline-none rounded-sm" /></div>
+                                <div><label className="block text-[11px] text-gray-600 mb-1">介电损耗因子 (ε'')</label><input type="number" step="any" value={eps2} onChange={(e) => updateEps2(e.target.value)} onClick={() => setLossInputMode('eps2')} readOnly={lossInputMode === 'tand'} className={`w-[75px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'tand' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500'}`} /></div>
+                                <div className="flex items-center h-[28px] px-1"><span className="text-gray-500 font-bold text-xs">或</span></div>
+                                <div><label className="block text-[11px] text-gray-600 mb-1">损耗正切 (tan δ)</label><input type="number" step="any" value={tanDStr} onChange={(e) => updateTanD(e.target.value)} onClick={() => setLossInputMode('tand')} readOnly={lossInputMode === 'eps2'} className={`w-[75px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'eps2' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500 text-blue-700 font-semibold'}`} /></div>
+                                <button onClick={() => setIsFemCalculated(true)} className="bg-[#3b5998] hover:bg-blue-700 text-white px-4 py-1.5 text-xs rounded-sm shadow-sm flex items-center gap-1 h-[28px] transition-colors ml-auto"><Play size={12} className="text-green-400" />计算</button>
+                              </div>
+                            </div>
+                            <div>
+                              <table className="w-full text-xs border border-gray-300 shadow-sm">
+                                <thead className="bg-[#f5f6f7] text-gray-700"><tr><th className="px-2 py-1 border-r border-b font-medium text-left">求解器策略</th><th className="px-2 py-1 border-r border-b font-medium text-left">公式准则</th><th className="px-2 py-1 border-r border-b font-medium text-right">最大单元尺寸</th><th className="px-2 py-1 border-b font-medium text-left">单位</th></tr></thead>
+                                <tbody className="bg-white text-gray-800">
+                                  <tr className="border-b border-gray-200"><td className="px-2 py-1 border-r font-semibold text-gray-600">理论极限 (奈奎斯特)</td><td className="px-2 py-1 border-r text-[11px] text-gray-500">≤ λmin / 2</td><td className="px-2 py-1 border-r text-right font-mono text-gray-600">{isFemCalculated ? results.fem_nyquist : '-'}</td><td className="px-2 py-1 text-gray-600">mm</td></tr>
+                                  <tr className="border-b border-gray-200 bg-gray-50"><td className="px-2 py-1 border-r font-semibold text-gray-800">工程推荐 (高精度 FEM)</td><td className="px-2 py-1 border-r text-[11px] text-gray-500">≤ λmin / 10</td><td className="px-2 py-1 border-r text-right font-mono text-emerald-700 font-semibold">{isFemCalculated ? results.fem_mesh : '-'}</td><td className="px-2 py-1">mm</td></tr>
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 网格划分 - FDTD */}
+                        {activeView === 'mesh_fdtd' && (
+                          <div className="max-w-4xl space-y-5">
+                            <h2 className="text-lg font-bold text-gray-800 border-b border-gray-300 pb-1.5 flex items-center gap-2"><Layers className="text-gray-600" size={20} />FDTD网格划分</h2>
+                            <div className="bg-[#f8f9fa] border border-[#e9ecef] p-3 text-xs text-gray-700 shadow-sm border-l-4 border-l-gray-500">
+                              <div className="text-gray-800 font-semibold mb-2">计算公式：</div>
+                              
+                              <MathEq>
+                                <span>Δ<i>x</i></span>
+                                <span className="mx-4">≤</span>
+                                <Frac num={<i>λ<Sub>min</Sub></i>} den={<i>N</i>} />
+                                <span className="mx-3">,</span>
+                                <i className="mx-2">N</i>
+                                <span className="mx-2">=</span>
+                                <span className="not-italic">10 ~ 20</span>
+                              </MathEq>
+
+                              <p className="text-gray-500 leading-relaxed">原理说明：时域有限差分法（FDTD）为了减少数值色散误差并满足 Courant 稳定性条件，通常需要比 FEM 更密集的网格，即每波长至少进行 10 到 20 个空间步长的离散采样。</p>
+                            </div>
+                            <div className="bg-gray-50 border border-gray-300 shadow-sm">
+                              <div className="bg-[#e4e6e9] px-2 py-1 border-b border-gray-300 text-xs font-semibold flex items-center"><span>参数设置</span></div>
+                              <div className="p-3 flex flex-wrap gap-4 items-end">
+                                <div>
+                                  <label className="block text-[11px] text-gray-600 mb-1">工作频率</label>
+                                  <div className="flex bg-white border border-gray-300 rounded-sm">
+                                    <input type="number" step="any" value={freq} onChange={(e) => { setFreq(e.target.value); resetCalculations(); }} className="w-16 px-2 py-1.5 text-xs border-none outline-none" />
+                                    <select value={freqUnit} onChange={(e) => { setFreqUnit(e.target.value); resetCalculations(); }} className="text-xs bg-gray-50 border-l border-gray-300 px-1 outline-none text-gray-700 cursor-pointer">
+                                      <option value="MHz">MHz</option><option value="GHz">GHz</option><option value="Hz">Hz</option>
+                                    </select>
+                                  </div>
+                                </div>
+                                <div><label className="block text-[11px] text-gray-600 mb-1">相对介电常数 (ε')</label><input type="number" step="any" value={eps1} onChange={(e) => updateEps1(e.target.value)} onClick={() => setLossInputMode('eps2')} className="w-[75px] px-2 py-1.5 text-xs border border-gray-300 focus:border-blue-500 outline-none rounded-sm" /></div>
+                                <div><label className="block text-[11px] text-gray-600 mb-1">介电损耗因子 (ε'')</label><input type="number" step="any" value={eps2} onChange={(e) => updateEps2(e.target.value)} onClick={() => setLossInputMode('eps2')} readOnly={lossInputMode === 'tand'} className={`w-[75px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'tand' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500'}`} /></div>
+                                <div className="flex items-center h-[28px] px-1"><span className="text-gray-500 font-bold text-xs">或</span></div>
+                                <div><label className="block text-[11px] text-gray-600 mb-1">损耗正切 (tan δ)</label><input type="number" step="any" value={tanDStr} onChange={(e) => updateTanD(e.target.value)} onClick={() => setLossInputMode('tand')} readOnly={lossInputMode === 'eps2'} className={`w-[75px] px-2 py-1.5 text-xs border outline-none rounded-sm transition-colors ${lossInputMode === 'eps2' ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed' : 'bg-white border-gray-300 focus:border-blue-500 text-blue-700 font-semibold'}`} /></div>
+                                <button onClick={() => setIsFdtdCalculated(true)} className="bg-[#3b5998] hover:bg-blue-700 text-white px-4 py-1.5 text-xs rounded-sm shadow-sm flex items-center gap-1 h-[28px] transition-colors ml-auto"><Play size={12} className="text-green-400" />计算</button>
+                              </div>
+                            </div>
+                            <div>
+                              <table className="w-full text-xs border border-gray-300 shadow-sm">
+                                <thead className="bg-[#f5f6f7] text-gray-700"><tr><th className="px-2 py-1 border-r border-b font-medium text-left">求解器策略</th><th className="px-2 py-1 border-r border-b font-medium text-left">公式准则</th><th className="px-2 py-1 border-r border-b font-medium text-right">最大单元尺寸</th><th className="px-2 py-1 border-b font-medium text-left">单位</th></tr></thead>
+                                <tbody className="bg-white text-gray-800">
+                                  <tr className="border-b border-gray-200"><td className="px-2 py-1 border-r font-semibold text-gray-800">FDTD (N=10)</td><td className="px-2 py-1 border-r text-[11px] text-gray-500">≤ λmin / 10</td><td className="px-2 py-1 border-r text-right font-mono text-emerald-700 font-semibold">{isFdtdCalculated ? results.fdtd_mesh_10 : '-'}</td><td className="px-2 py-1">mm</td></tr>
+                                  <tr className="border-b border-gray-200 bg-gray-50"><td className="px-2 py-1 border-r font-semibold text-gray-800">FDTD (N=20)</td><td className="px-2 py-1 border-r text-[11px] text-gray-500">≤ λmin / 20</td><td className="px-2 py-1 border-r text-right font-mono text-emerald-700 font-semibold">{isFdtdCalculated ? results.fdtd_mesh_20 : '-'}</td><td className="px-2 py-1">mm</td></tr>
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* =========== 曲线绘制内容页 (分栏布局) =========== */}
+                    {activeTab === 'plot' && (
+                      <div className="h-full flex flex-row bg-[#f5f6f7]">
+                        
+                        {/* 1. 中部：可编辑数据表格区 (动态列数) */}
+                        <div className="w-[45%] flex flex-col border-r border-gray-300 bg-white shrink-0 h-full relative z-10 shadow-[2px_0_5px_rgba(0,0,0,0.02)]">
+                          
+                          {/* 表格操作与设置头 */}
+                          <div className="p-3 border-b border-gray-300 bg-gray-50 shrink-0">
+                            <h3 className="text-[13px] font-bold text-gray-800 mb-1.5 flex items-center gap-1.5">
+                              <FileSpreadsheet size={16} className="text-emerald-600"/> 数据矩阵 (可编辑 / 粘贴 - {numCols} 列)
+                            </h3>
+                            <p className="text-[11px] text-gray-500 mb-0">
+                              您可以直接在此表格中修改数据，或者在表格任意位置按 <kbd className="px-1 bg-white border border-gray-300 rounded shadow-sm">Ctrl+V</kbd> 批量粘贴 Excel 数据。
+                            </p>
+                          </div>
+
+                          {/* 真正的可编辑数据表 */}
+                          <div className="flex-1 overflow-auto bg-white" onPaste={(e) => handlePasteData(e, 0, 0)}>
+                            <table className="w-full text-left text-xs border-collapse table-fixed relative min-w-max">
+                              <thead className="bg-[#f0f4f8] sticky top-0 z-10 shadow-sm border-b border-gray-300">
+                                <tr>
+                                  <th className="w-8 p-1.5 border-r border-gray-300 text-center text-gray-400 font-normal bg-gray-100">#</th>
+                                  {[...colIndices].map(colIdx => (
+                                    <th key={colIdx} className="w-[120px] p-1 border-r border-gray-300 font-normal bg-[#f0f4f8]">
+                                      <select 
+                                        className="w-full bg-transparent outline-none text-blue-800 font-semibold cursor-pointer text-[11px]"
+                                        value={colMapX === colIdx ? (xType === 'temp' ? 'x_temp' : 'x_freq') : 
+                                               colMapX2 === colIdx ? 'x_temp_2' :
+                                               colMapEps1_m1 === colIdx ? 'e1_m1' : 
+                                               colMapEps2_m1 === colIdx ? 'e2_m1' : 
+                                               colMapEps1 === colIdx ? 'e1' : 
+                                               colMapEps2 === colIdx ? 'e2' : 
+                                               colMapResult === colIdx ? 'result' : 
+                                               colMapResult2 === colIdx ? 'result2' : 'none'}
+                                        onChange={(e) => handleColMapChange(colIdx, e.target.value)}
+                                      >
+                                        <option value="none" className="text-gray-500">忽略此列</option>
+                                        <option value="x_temp" className="text-blue-700">X轴 (温度)</option>
+                                        <option value="x_freq" className="text-blue-700">X轴 (频率)</option>
+                                        {activeView === 'calc_reflectance' && (
+                                          <>
+                                            <option value="x_temp_2" className="text-blue-700">X轴 (温度) [复用]</option>
+                                            <option value="e1_m1" className="text-cyan-700">所在介质介电常数 (ε₁')</option>
+                                            <option value="e2_m1" className="text-cyan-700">所在介质损耗因子 (ε₁'')</option>
+                                          </>
+                                        )}
+                                        <option value="e1" className="text-blue-700">{activeView === 'calc_reflectance' ? '进入材料介电常数 (ε₂\')' : "介电常数 (ε')"}</option>
+                                        <option value="e2" className="text-blue-700">{activeView === 'calc_reflectance' ? '进入材料损耗因子 (ε₂\'\')' : "损耗因子 (ε'')"}</option>
+                                        <option value="result" className="text-emerald-700">输出: {['mesh_wavelength', 'mesh_fem', 'mesh_fdtd'].includes(activeView) ? '结果 1 (主)' : '计算结果'}</option>
+                                        {['mesh_wavelength', 'mesh_fem', 'mesh_fdtd'].includes(activeView) && (
+                                          <option value="result2" className="text-teal-700">输出: 结果 2 (辅)</option>
+                                        )}
+                                      </select>
+                                    </th>
+                                  ))}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {displayMatrix.map((row, rIdx) => (
+                                  <tr key={rIdx} className="hover:bg-blue-50/30 group">
+                                    <td className="border-r border-b border-gray-200 text-center text-[10px] text-gray-400 bg-gray-50 select-none">{rIdx + 1}</td>
+                                    {[...colIndices].map(cIdx => (
+                                      <td key={cIdx} className="border-r border-b border-gray-200 p-0 relative">
+                                        <input
+                                          type="text"
+                                          className="w-full h-full min-h-[26px] px-2 text-xs outline-none bg-transparent focus:bg-blue-50 focus:ring-1 focus:ring-inset focus:ring-blue-400 font-mono text-gray-700"
+                                          value={row[cIdx] !== undefined ? row[cIdx] : ''}
+                                          onChange={(e) => handleCellEdit(rIdx, cIdx, e.target.value)}
+                                          onPaste={(e) => handlePasteData(e, rIdx, cIdx)}
+                                          placeholder={rIdx === 0 && cIdx === 0 ? "输入..." : ""}
+                                        />
+                                      </td>
+                                    ))}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+
+                        {/* 2. 最右侧：图表可视化区 */}
+                        <div className="w-[55%] flex flex-col h-full bg-white relative">
+                          {['calc_depth', 'calc_conductivity', 'calc_absorption', 'eval_transmittance', 'calc_reflectance', 'mesh_wavelength', 'mesh_fem', 'mesh_fdtd'].includes(activeView) ? (
+                            <>
+                              <div className="bg-white p-2 border-b border-gray-200 shrink-0">
+                                {/* 顶部标题与操作按钮 */}
+                                <div className="flex flex-col xl:flex-row xl:justify-between xl:items-start gap-1.5">
+                                  <div className="flex flex-col justify-center">
+                                    <span className="flex items-center gap-1 text-[13px] font-semibold text-gray-800">
+                                      <BarChart2 size={15} className="text-blue-500" />
+                                      计算结果多维曲线分析
+                                    </span>
+                                  </div>
+                                  
+                                  <div className="flex flex-col items-end gap-1">
+                                    {/* 操作按钮行 */}
+                                    <div className="flex items-center gap-1.5">
+                                      <button onClick={() => {setPastedMatrix([]); resetColMapsForView(activeView); setIsTempPlotCalculated(false); setTempSweepData([]); setRegressionResults({});}} className="text-[11px] text-gray-500 hover:text-red-500 px-1 py-0.5 transition-colors whitespace-nowrap">
+                                        清空表格
+                                      </button>
+                                      <button onClick={handleCalculateData} className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1 text-[11px] rounded shadow-sm flex items-center gap-1 transition-colors font-medium whitespace-nowrap">
+                                          <Play size={10} />
+                                          计算数据并填入表格
+                                      </button>
+                                      <div className="flex items-center ml-1 border border-purple-300 rounded shadow-sm overflow-hidden bg-white shrink-0">
+                                         <select value={fitType} onChange={(e) => setFitType(e.target.value)} className="text-[11px] text-purple-700 bg-purple-50 outline-none cursor-pointer py-1 px-1 border-r border-purple-200 font-medium">
+                                            <option value="auto">自动寻优</option>
+                                            <option value="linear">线性拟合</option>
+                                            <option value="quadratic">二次多项式</option>
+                                            <option value="exponential">指数拟合</option>
+                                            <option value="logarithmic">对数拟合</option>
+                                            <option value="power">幂函数拟合</option>
+                                         </select>
+                                         <button onClick={handleCurveFit} className="bg-purple-600 hover:bg-purple-700 text-white px-3 py-1 text-[11px] flex items-center gap-1 transition-colors font-medium whitespace-nowrap">
+                                             <Activity size={10} />
+                                             曲线拟合
+                                         </button>
+                                      </div>
+                                    </div>
+                                    
+                                    {/* 曲线复选框控制行 */}
+                                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-gray-700 bg-gray-50 border border-gray-200 px-2 py-1 rounded-sm shadow-sm w-full sm:w-auto">
+                                       <label className="flex items-center gap-1 cursor-pointer hover:text-blue-600 whitespace-nowrap">
+                                          <input type="checkbox" checked={selectedPlots.eps1} onChange={() => togglePlotSelection('eps1')} className="accent-blue-600 cursor-pointer w-3 h-3" />
+                                          <span className="font-medium">介电常数 (ε')</span>
+                                       </label>
+                                       <label className="flex items-center gap-1 cursor-pointer hover:text-red-600 whitespace-nowrap">
+                                          <input type="checkbox" checked={selectedPlots.eps2} onChange={() => togglePlotSelection('eps2')} className="accent-red-600 cursor-pointer w-3 h-3" />
+                                          <span className="font-medium">损耗因子 (ε'')</span>
+                                       </label>
+                                       <label className="flex items-center gap-1 cursor-pointer hover:text-indigo-600 whitespace-nowrap">
+                                          <input type="checkbox" checked={selectedPlots.result} onChange={() => togglePlotSelection('result')} className="accent-indigo-600 cursor-pointer w-3 h-3" />
+                                          <span className="font-medium">{resultName.split(' ')[0]}</span>
+                                       </label>
+                                       {Boolean(resultKey2) && (
+                                         <label className="flex items-center gap-1 cursor-pointer hover:text-teal-600 whitespace-nowrap">
+                                            <input type="checkbox" checked={selectedPlots.result2} onChange={() => togglePlotSelection('result2')} className="accent-teal-600 cursor-pointer w-3 h-3" />
+                                            <span className="font-medium">{resultName2.split(' ')[0]}</span>
+                                         </label>
+                                       )}
+                                       <div className="flex items-center gap-1 whitespace-nowrap ml-auto">
+                                          <span className="font-bold text-gray-600">视图:</span>
+                                          <select value={chartLayout} onChange={(e) => setChartLayout(e.target.value)} className="bg-white border border-gray-300 rounded px-1 py-0.5 outline-none focus:border-blue-400 cursor-pointer text-[11px]">
+                                             <option value="grid">平铺 (推荐)</option>
+                                             <option value="single_result">单视图 (仅结果)</option>
+                                             <option value="overlay">合并叠加</option>
+                                          </select>
+                                       </div>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {/* 透射率判断结论提示框 */}
+                                {activeView === 'eval_transmittance' && tempSweepData.length > 0 && (
+                                  <div className="mt-2 bg-purple-50 border border-purple-200 p-2 rounded shadow-sm flex items-start gap-2 text-xs animate-in fade-in zoom-in-95 duration-300">
+                                    <CheckCircle2 size={16} className="text-purple-600 shrink-0 mt-[1px]" />
+                                    <div className="text-purple-800 leading-relaxed">
+                                      <span className="font-bold">透明度智能评估结论：</span>
+                                      {(() => {
+                                        const tVals = tempSweepData.map(d => d.transmittance);
+                                        const avgT = tVals.reduce((a, b) => a + b, 0) / tVals.length;
+                                        const minT = Math.min(...tVals);
+                                        const maxT = Math.max(...tVals);
+
+                                        if (minT >= 80) {
+                                            return `在所选变化范围内，综合透射率均大于80%（平均 ${avgT.toFixed(1)}%），微波能量穿透良好，判定为稳定的优异微波透明材料。`;
+                                        } else if (maxT <= 50) {
+                                            return `在所选变化范围内，综合透射率均低于50%（平均 ${avgT.toFixed(1)}%），微波能量极难有效穿透，材料呈现明显的不透明或强吸波特性。`;
+                                        } else {
+                                            return `综合透射率在 ${minT.toFixed(1)}% ~ ${maxT.toFixed(1)}% 之间波动（平均 ${avgT.toFixed(1)}%）。材料透明度受外部变量（温度/频率）影响显著，部分区间具备微波透明性。`;
+                                        }
+                                      })()}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                              
+                              {/* 图表展示 */}
+                              {tempSweepData.length > 0 ? (
+                                activePlots.length === 0 && chartLayout !== 'single_result' ? (
+                                  <div className="flex-1 flex flex-col items-center justify-center text-gray-400 text-sm gap-2">
+                                     请在右上角勾选至少一项需要绘制的曲线。
+                                  </div>
+                                ) : chartLayout === 'single_result' ? (
+                                  /* ================== 单视图显示 (仅显示结果) ================== */
+                                  <div className="flex-1 p-4 pl-0">
+                                    <ResponsiveContainer width="100%" height="100%">
+                                      <LineChart data={tempSweepData} margin={{ top: 20, right: 30, bottom: 20, left: 10 }}>
+                                        <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                                        <XAxis dataKey="x" type="number" domain={['dataMin', 'dataMax']} tick={{fontSize: 11, fill: '#6b7280'}} label={{ value: xType === 'temp' ? '自变量 X (温度 °C)' : `自变量 X (频率 ${freqUnit})`, position: 'bottom', offset: 0, fontSize: 12, fill: '#374151', fontWeight: 600 }} />
+                                        <YAxis yAxisId="result" orientation="left" tick={{fontSize: 11, fill: resultColor}} label={{ value: Boolean(resultKey2) ? `${resultName.split(' ')[0]} / ${resultName2.split(' ')[0]}` : resultName, angle: -90, position: 'insideLeft', fontSize: 12, fill: resultColor, fontWeight: 600, dy: 50 }} stroke={resultColor} />
+                                        <Tooltip contentStyle={{ fontSize: '12px', padding: '6px 10px', borderRadius: '4px', border: '1px solid #d1d5db', boxShadow: '0 2px 4px rgba(0,0,0,0.05)' }} />
+                                        <Legend verticalAlign="top" height={36} wrapperStyle={{ fontSize: '12px', fontWeight: 500 }} />
+                                        {Boolean(selectedPlots.result) && Boolean(resultKey) && <Line yAxisId="result" type="monotone" name={resultName.split(' ')[0]} dataKey={resultKey} stroke={resultColor} strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} />}
+                                        {Boolean(selectedPlots.result2) && Boolean(resultKey2) && <Line yAxisId="result" type="monotone" name={resultName2.split(' ')[0]} dataKey={resultKey2} stroke={resultColor2} strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} strokeDasharray="4 4" />}
+                                        
+                                        {Boolean(regressionResults.result) && Boolean(selectedPlots.result) && Boolean(resultKey) && <Line yAxisId="result" type="monotone" name={`${resultName.split(' ')[0]} (拟合)`} dataKey={`${resultKey}_fit`} stroke={resultColor} strokeWidth={2.5} strokeDasharray="4 4" dot={false} />}
+                                        {Boolean(regressionResults.result2) && Boolean(selectedPlots.result2) && Boolean(resultKey2) && <Line yAxisId="result" type="monotone" name={`${resultName2.split(' ')[0]} (拟合)`} dataKey={`${resultKey2}_fit`} stroke={resultColor2} strokeWidth={2.5} strokeDasharray="4 4" dot={false} />}
+                                      </LineChart>
+                                    </ResponsiveContainer>
+                                  </div>
+                                ) : chartLayout === 'grid' ? (
+                                  /* ================== 2x2 网格四视图显示图表 ================== */
+                                  <div className="flex-1 grid grid-cols-2 grid-rows-2 gap-3 p-3 min-h-0 bg-[#f8f9fa] overflow-auto">
+                                    {/* Quadrant 1: eps1 */}
+                                    <div className="flex flex-col bg-white border border-gray-200 shadow-sm rounded-sm overflow-hidden flex-shrink-0">
+                                       <div className="text-center text-[11px] font-bold py-1 bg-blue-50/50 border-b border-blue-100 text-blue-700">相对介电常数 ε'</div>
+                                       <div className="flex-1 p-1 min-h-[100px]">
+                                         {selectedPlots.eps1 ? (
+                                           <ResponsiveContainer width="100%" height="100%">
+                                              <LineChart data={tempSweepData} syncId="grid-charts" margin={{ top: 10, right: 10, bottom: 5, left: 0 }}>
+                                                 <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
+                                                 <XAxis dataKey="x" type="number" domain={['dataMin', 'dataMax']} tick={{fontSize: 10, fill: '#6b7280'}} />
+                                                 <YAxis width={35} tick={{fontSize: 10, fill: '#2563eb'}} stroke="#2563eb" />
+                                                 <Tooltip contentStyle={{ fontSize: '11px', padding: '4px' }} />
+                                                 <Line type="monotone" dataKey="eps1" stroke="#2563eb" strokeWidth={2} dot={false} activeDot={{ r: 4 }} />
+                                                 {regressionResults.eps1 && <Line type="monotone" name="拟合曲线" dataKey="eps1_fit" stroke="#2563eb" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />}
+                                              </LineChart>
+                                           </ResponsiveContainer>
+                                         ) : (
+                                           <div className="w-full h-full flex items-center justify-center text-[10px] text-gray-400 bg-gray-50/50">已取消勾选</div>
+                                         )}
+                                       </div>
+                                       {regressionResults.eps1 && (
+                                         <div className="text-center text-[10.5px] py-1 border-t border-gray-200 text-purple-700 bg-purple-50/50 font-mono tracking-tight shrink-0">
+                                           {regressionResults.eps1}
+                                         </div>
+                                       )}
+                                    </div>
+                                    
+                                    {/* Quadrant 2: eps2 */}
+                                    <div className="flex flex-col bg-white border border-gray-200 shadow-sm rounded-sm overflow-hidden flex-shrink-0">
+                                       <div className="text-center text-[11px] font-bold py-1 bg-red-50/50 border-b border-red-100 text-red-600">介电损耗因子 ε''</div>
+                                       <div className="flex-1 p-1 min-h-[100px]">
+                                         {selectedPlots.eps2 ? (
+                                           <ResponsiveContainer width="100%" height="100%">
+                                              <LineChart data={tempSweepData} syncId="grid-charts" margin={{ top: 10, right: 10, bottom: 5, left: 0 }}>
+                                                 <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
+                                                 <XAxis dataKey="x" type="number" domain={['dataMin', 'dataMax']} tick={{fontSize: 10, fill: '#6b7280'}} />
+                                                 <YAxis width={35} tick={{fontSize: 10, fill: '#dc2626'}} stroke="#dc2626" />
+                                                 <Tooltip contentStyle={{ fontSize: '11px', padding: '4px' }} />
+                                                 <Line type="monotone" dataKey="eps2" stroke="#dc2626" strokeWidth={2} dot={false} activeDot={{ r: 4 }} />
+                                                 {regressionResults.eps2 && <Line type="monotone" name="拟合曲线" dataKey="eps2_fit" stroke="#dc2626" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />}
+                                              </LineChart>
+                                           </ResponsiveContainer>
+                                         ) : (
+                                           <div className="w-full h-full flex items-center justify-center text-[10px] text-gray-400 bg-gray-50/50">已取消勾选</div>
+                                         )}
+                                       </div>
+                                       {regressionResults.eps2 && (
+                                         <div className="text-center text-[10.5px] py-1 border-t border-gray-200 text-purple-700 bg-purple-50/50 font-mono tracking-tight shrink-0">
+                                           {regressionResults.eps2}
+                                         </div>
+                                       )}
+                                    </div>
+                                    
+                                    {/* Quadrant 3: result */}
+                                    <div className="flex flex-col bg-white border border-gray-200 shadow-sm rounded-sm overflow-hidden flex-shrink-0">
+                                       <div className="text-center text-[11px] font-bold py-1 border-b border-gray-100 bg-gray-50" style={{color: resultColor}}>{resultName.split(' ')[0]} {Boolean(resultKey2) ? ` / ${resultName2.split(' ')[0]}` : ''}</div>
+                                       <div className="flex-1 p-1 min-h-[100px]">
+                                         {selectedPlots.result || selectedPlots.result2 ? (
+                                           <ResponsiveContainer width="100%" height="100%">
+                                              <LineChart data={tempSweepData} syncId="grid-charts" margin={{ top: 10, right: 10, bottom: 5, left: 0 }}>
+                                                 <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
+                                                 <XAxis dataKey="x" type="number" domain={['dataMin', 'dataMax']} tick={{fontSize: 10, fill: '#6b7280'}} />
+                                                 <YAxis width={35} tick={{fontSize: 10, fill: resultColor}} stroke={resultColor} />
+                                                 <Tooltip contentStyle={{ fontSize: '11px', padding: '4px' }} />
+                                                 {Boolean(selectedPlots.result) && Boolean(resultKey) && <Line type="monotone" name={resultName.split(' ')[0]} dataKey={resultKey} stroke={resultColor} strokeWidth={2} dot={false} activeDot={{ r: 4 }} />}
+                                                 {Boolean(selectedPlots.result2) && Boolean(resultKey2) && <Line type="monotone" name={resultName2.split(' ')[0]} dataKey={resultKey2} stroke={resultColor2} strokeWidth={2} dot={false} activeDot={{ r: 4 }} strokeDasharray="4 4" />}
+                                                 
+                                                 {regressionResults.result && Boolean(selectedPlots.result) && Boolean(resultKey) && <Line type="monotone" name={`${resultName.split(' ')[0]} (拟合)`} dataKey={`${resultKey}_fit`} stroke={resultColor} strokeWidth={1.5} strokeDasharray="4 4" dot={false} />}
+                                                 {regressionResults.result2 && Boolean(selectedPlots.result2) && Boolean(resultKey2) && <Line type="monotone" name={`${resultName2.split(' ')[0]} (拟合)`} dataKey={`${resultKey2}_fit`} stroke={resultColor2} strokeWidth={1.5} strokeDasharray="4 4" dot={false} />}
+                                              </LineChart>
+                                           </ResponsiveContainer>
+                                         ) : (
+                                           <div className="w-full h-full flex items-center justify-center text-[10px] text-gray-400 bg-gray-50/50">已取消勾选</div>
+                                         )}
+                                       </div>
+                                       {(regressionResults.result || regressionResults.result2) && (
+                                         <div className="text-center text-[10.5px] py-1 border-t border-gray-200 text-purple-700 bg-purple-50/50 font-mono tracking-tight shrink-0 flex flex-col justify-center">
+                                           {regressionResults.result && <span>{resultName.split(' ')[0]}: {regressionResults.result}</span>}
+                                           {regressionResults.result2 && <span>{resultName2.split(' ')[0]}: {regressionResults.result2}</span>}
+                                         </div>
+                                       )}
+                                    </div>
+                                    
+                                    {/* Quadrant 4: combined */}
+                                    <div className="flex flex-col bg-white border border-gray-200 shadow-sm rounded-sm flex-shrink-0">
+                                       <div className="text-center text-[11px] font-bold py-1 bg-gray-100/80 border-b border-gray-200 text-gray-700">联合显示</div>
+                                       <div className="flex-1 p-1 min-h-[100px]">
+                                           <ResponsiveContainer width="100%" height="100%">
+                                              <LineChart data={tempSweepData} syncId="grid-charts" margin={{ top: 10, right: selectedPlots.eps2 ? 25 : 10, bottom: 5, left: 0 }}>
+                                                 <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
+                                                 <XAxis dataKey="x" type="number" domain={['dataMin', 'dataMax']} tick={{fontSize: 10, fill: '#6b7280'}} />
+                                                 <Tooltip contentStyle={{ fontSize: '11px', padding: '4px' }} />
+                                                 
+                                                 {selectedPlots.eps1 && <YAxis yAxisId="eps1" orientation="left" tick={{fontSize: 10, fill: '#2563eb'}} width={25} stroke="#2563eb" />}
+                                                 {selectedPlots.eps2 && <YAxis yAxisId="eps2" orientation="right" tick={{fontSize: 10, fill: '#dc2626'}} width={25} stroke="#dc2626" />}
+                                                 {(selectedPlots.result || selectedPlots.result2) && <YAxis yAxisId="result" orientation="left" offset={selectedPlots.eps1 ? 25 : 0} tick={{fontSize: 10, fill: resultColor}} width={30} stroke={resultColor} />}
+                                                 
+                                                 {selectedPlots.eps1 && <Line yAxisId="eps1" type="monotone" dataKey="eps1" stroke="#2563eb" strokeWidth={1.5} dot={false} activeDot={{ r: 4 }} />}
+                                                 {selectedPlots.eps2 && <Line yAxisId="eps2" type="monotone" dataKey="eps2" stroke="#dc2626" strokeWidth={1.5} dot={false} activeDot={{ r: 4 }} />}
+                                                 {Boolean(selectedPlots.result) && Boolean(resultKey) && <Line yAxisId="result" type="monotone" dataKey={resultKey} stroke={resultColor} strokeWidth={1.5} dot={false} activeDot={{ r: 4 }} />}
+                                                 {Boolean(selectedPlots.result2) && Boolean(resultKey2) && <Line yAxisId="result" type="monotone" dataKey={resultKey2} stroke={resultColor2} strokeWidth={1.5} dot={false} activeDot={{ r: 4 }} strokeDasharray="4 4" />}
+                                                 
+                                                 {regressionResults.eps1 && selectedPlots.eps1 && <Line yAxisId="eps1" type="monotone" dataKey="eps1_fit" stroke="#2563eb" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />}
+                                                 {regressionResults.eps2 && selectedPlots.eps2 && <Line yAxisId="eps2" type="monotone" dataKey="eps2_fit" stroke="#dc2626" strokeWidth={1.5} strokeDasharray="4 4" dot={false} />}
+                                                 {regressionResults.result && Boolean(selectedPlots.result) && Boolean(resultKey) && <Line yAxisId="result" type="monotone" dataKey={`${resultKey}_fit`} stroke={resultColor} strokeWidth={1.5} strokeDasharray="4 4" dot={false} />}
+                                                 {regressionResults.result2 && Boolean(selectedPlots.result2) && Boolean(resultKey2) && <Line yAxisId="result" type="monotone" dataKey={`${resultKey2}_fit`} stroke={resultColor2} strokeWidth={1.5} strokeDasharray="4 4" dot={false} />}
+                                              </LineChart>
+                                           </ResponsiveContainer>
+                                       </div>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  /* ================== 合并叠加显示图表 ================== */
+                                  <div className="flex-1 p-4 pl-0">
+                                    <ResponsiveContainer width="100%" height="100%">
+                                      <LineChart data={tempSweepData} margin={{ top: 20, right: selectedPlots.eps2 ? 10 : 30, bottom: 20, left: (selectedPlots.eps1 && selectedPlots.result) ? 60 : 10 }}>
+                                        <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                                        <XAxis dataKey="x" type="number" domain={['dataMin', 'dataMax']} tick={{fontSize: 11, fill: '#6b7280'}} label={{ value: xType === 'temp' ? '自变量 X (温度 °C)' : `自变量 X (频率 ${freqUnit})`, position: 'bottom', offset: 0, fontSize: 12, fill: '#374151', fontWeight: 600 }} />
+                                        <Tooltip contentStyle={{ fontSize: '12px', padding: '6px 10px', borderRadius: '4px', border: '1px solid #d1d5db', boxShadow: '0 2px 4px rgba(0,0,0,0.05)' }} />
+                                        <Legend verticalAlign="top" height={36} wrapperStyle={{ fontSize: '12px', fontWeight: 500 }} />
+
+                                        {selectedPlots.eps1 && <YAxis yAxisId="eps1" orientation="left" tick={{fontSize: 11, fill: '#2563eb'}} label={{ value: "相对介电常数 ε' (1)", angle: -90, position: 'insideLeft', fontSize: 12, fill: '#2563eb', fontWeight: 600, dy: 50 }} stroke="#2563eb" />}
+                                        {selectedPlots.eps2 && <YAxis yAxisId="eps2" orientation="right" tick={{fontSize: 11, fill: '#dc2626'}} label={{ value: "介电损耗因子 ε'' (1)", angle: 90, position: 'insideRight', fontSize: 12, fill: '#dc2626', fontWeight: 600, dy: -50 }} stroke="#dc2626" />}
+                                        {(selectedPlots.result || (selectedPlots.result2 && Boolean(resultKey2))) && <YAxis yAxisId="result" orientation="left" offset={selectedPlots.eps1 ? 60 : 0} tick={{fontSize: 11, fill: resultColor}} label={{ value: Boolean(resultKey2) ? `${resultName.split(' ')[0]} / ${resultName2.split(' ')[0]}` : resultName, angle: -90, position: 'insideLeft', fontSize: 12, fill: resultColor, fontWeight: 600, dy: 50 }} stroke={resultColor} />}
+
+                                        {selectedPlots.eps1 && <Line yAxisId="eps1" type="monotone" name="相对介电常数 ε'" dataKey="eps1" stroke="#2563eb" strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} />}
+                                        {selectedPlots.eps2 && <Line yAxisId="eps2" type="monotone" name="介电损耗因子 ε''" dataKey="eps2" stroke="#dc2626" strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} />}
+                                        {Boolean(selectedPlots.result) && Boolean(resultKey) && <Line yAxisId="result" type="monotone" name={resultName.split(' ')[0]} dataKey={resultKey} stroke={resultColor} strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} />}
+                                        {Boolean(selectedPlots.result2) && Boolean(resultKey2) && <Line yAxisId="result" type="monotone" name={resultName2.split(' ')[0]} dataKey={resultKey2} stroke={resultColor2} strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} strokeDasharray="4 4" />}
+                                        
+                                        {Boolean(regressionResults.eps1) && selectedPlots.eps1 && <Line yAxisId="eps1" type="monotone" name="相对介电常数 ε' (拟合)" dataKey="eps1_fit" stroke="#2563eb" strokeWidth={2.5} strokeDasharray="4 4" dot={false} />}
+                                        {Boolean(regressionResults.eps2) && selectedPlots.eps2 && <Line yAxisId="eps2" type="monotone" name="介电损耗因子 ε'' (拟合)" dataKey="eps2_fit" stroke="#dc2626" strokeWidth={2.5} strokeDasharray="4 4" dot={false} />}
+                                        {Boolean(regressionResults.result) && Boolean(selectedPlots.result) && Boolean(resultKey) && <Line yAxisId="result" type="monotone" name={`${resultName.split(' ')[0]} (拟合)`} dataKey={`${resultKey}_fit`} stroke={resultColor} strokeWidth={2.5} strokeDasharray="4 4" dot={false} />}
+                                        {Boolean(regressionResults.result2) && Boolean(selectedPlots.result2) && Boolean(resultKey2) && <Line yAxisId="result" type="monotone" name={`${resultName2.split(' ')[0]} (拟合)`} dataKey={`${resultKey2}_fit`} stroke={resultColor2} strokeWidth={2.5} strokeDasharray="4 4" dot={false} />}
+                                      </LineChart>
+                                    </ResponsiveContainer>
+                                  </div>
+                                )
+                              ) : (
+                                <div className="flex-1 flex flex-col items-center justify-center text-gray-400 text-sm gap-3">
+                                   <BarChart2 size={40} className="text-gray-200" />
+                                   暂无数据
+                                   <span className="text-xs text-gray-400">请在左侧表格输入或粘贴数据后，点击右上角的应用并绘制。</span>
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <div className="flex-1 flex items-center justify-center text-gray-400 text-sm bg-gray-50/50">
+                              当前计算节点暂不支持二维可视化曲线绘制。
+                            </div>
+                          )}
+                        </div>
+
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* 底部状态栏 */}
+              <div className="h-6 bg-[#f0f0f0] border-t border-gray-300 flex justify-between items-center px-3 text-[11px] text-gray-600 select-none shrink-0">
+                <div className="flex gap-4">
+                  <span>就绪</span>
+                  <span className="border-l border-gray-400 pl-4">内存: 45 MB</span>
+                </div>
+                <div>
+                  当前节点: {
+                       activeView === 'calc_depth' ? '穿透深度计算' :
+                       activeView === 'calc_conductivity' ? '电导率计算' :
+                       activeView === 'calc_absorption' ? '吸波性能分析' :
+                       activeView === 'mesh_wavelength' ? '材料波长' :
+                       activeView === 'mesh_fem' ? '有限元网格划分' :
+                       activeView === 'mesh_fdtd' ? 'FDTD网格划分' :
+                       activeView === 'eval_transmittance' ? '透射率评估' : 
+                       activeView === 'calc_reflectance' ? '材料界面反射率计算' : '视图'
+                  }
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        // 挂载组件
+        const root = createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
